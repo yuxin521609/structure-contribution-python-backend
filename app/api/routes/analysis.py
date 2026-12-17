@@ -1,9 +1,18 @@
+from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
+from app.modules.analysis.schemas import AnalysisResponse as ServiceAnalysisResponse
+from app.modules.analysis.schemas import CrossResponse
+from app.modules.analysis.service import AnalysisService
+from app.modules.common.periods import build_periods
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
+service = AnalysisService()
 
 
 class AnalysisRequest(BaseModel):
@@ -24,7 +33,7 @@ class ContributionItem(BaseModel):
     delta: float
 
 
-class AnalysisResponse(BaseModel):
+class DemoAnalysisResponse(BaseModel):
     source: Literal["demo"] = "demo"
     request: AnalysisRequest
     total: dict[str, float | str]
@@ -52,11 +61,48 @@ REGIONS = [
 ]
 
 
-@router.post("/preview", response_model=AnalysisResponse)
-async def preview(request: AnalysisRequest) -> AnalysisResponse:
+@router.post("/preview", response_model=DemoAnalysisResponse)
+async def preview(request: AnalysisRequest) -> DemoAnalysisResponse:
     items = {"industry": INDUSTRIES, "sector": SECTORS, "region": REGIONS}[request.dimension]
-    return AnalysisResponse(
+    return DemoAnalysisResponse(
         request=request,
         total={"current": 4390.43, "base": 4185.10, "delta": 205.33, "growth": 4.89},
         items=items,
     )
+
+
+@router.get("", response_model=ServiceAnalysisResponse)
+async def analysis(
+    metric: str = Query("energy", pattern="^(energy|load)$"),
+    dimension: str = Query("industry", pattern="^(industry|sector|region)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    anchor: date = Query(...),  # noqa: B008  # noqa: B008
+    range_end: date | None = None,
+    hour: int | None = Query(None, ge=0, le=23),
+    region_code: str | None = None,
+    industry_code: str | None = None,
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> ServiceAnalysisResponse:
+    try:
+        periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
+        return await service.analyze(session, metric, dimension, periods, region_code, industry_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/cross", response_model=CrossResponse)
+async def cross_analysis(
+    metric: str = Query("energy", pattern="^(energy|load)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    anchor: date = Query(...),  # noqa: B008
+    range_end: date | None = None,
+    hour: int | None = Query(None, ge=0, le=23),
+    region_code: str | None = None,
+    industry_code: str | None = None,
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> CrossResponse:
+    try:
+        periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
+        return await service.cross(session, metric, periods, region_code, industry_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
