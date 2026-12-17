@@ -39,13 +39,18 @@ class AnalysisService:
             raise ValueError("地区或行业编码不存在、已停用或没有下级数据")
         return values
 
-    async def _cross_codes(self, session: AsyncSession, region_code: str | None, industry_code: str | None) -> tuple[list[str], list[str], list[str], str]:
+    async def _cross_codes(self, session: AsyncSession, region_code: str | None, industry_code: str | None) -> tuple[list[str], list[str], str, list[str], list[str], str]:
         if region_code:
-            regions = await self._scope(session, "dim_region", region_code, "region_code") or []
+            scoped_regions = await self._scope(session, "dim_region", region_code, "region_code") or []
+            children = await session.execute(text("SELECT region_code FROM power_analysis.dim_region WHERE active AND parent_region_code=:code ORDER BY sort_order, region_code"), {"code": region_code})
+            regions = list(children.scalars()) or [region_code]
+            region_group_expr = "f.region_code"
         else:
-            result = await session.execute(text("SELECT region_code FROM power_analysis.dim_region WHERE active AND hierarchy_level=2 ORDER BY sort_order, region_code"))
+            result = await session.execute(text("SELECT region_code FROM power_analysis.dim_region WHERE active AND hierarchy_level=1 ORDER BY sort_order, region_code"))
             regions = list(result.scalars())
-        if not regions:
+            scoped_regions = await self._scope_all_region_descendants(session, regions)
+            region_group_expr = "COALESCE(dr.parent_region_code, f.region_code)"
+        if not regions or not scoped_regions:
             raise ValueError("没有可用于交叉定位的地区")
 
         if industry_code:
@@ -66,14 +71,24 @@ class AnalysisService:
             group_expr = "major_code"
         if not group_codes:
             raise ValueError("没有可用于交叉定位的行业")
-        return regions, industries, group_codes, group_expr
+        return regions, scoped_regions, region_group_expr, industries, group_codes, group_expr
+
+    async def _scope_all_region_descendants(self, session: AsyncSession, roots: list[str]) -> list[str]:
+        result = await session.execute(text("""
+            WITH RECURSIVE tree AS (
+                SELECT region_code AS code FROM power_analysis.dim_region WHERE region_code = ANY(:roots) AND active
+                UNION ALL
+                SELECT child.region_code FROM power_analysis.dim_region child JOIN tree parent ON child.parent_region_code=parent.code WHERE child.active
+            ) SELECT code FROM tree
+        """), {"roots": roots})
+        return list(result.scalars())
 
     async def cross(self, session: AsyncSession, metric: str, periods: PeriodSet, region_code: str | None, industry_code: str | None) -> dict[str, Any]:
-        regions, industry_filter_codes, industries, group_expr = await self._cross_codes(session, region_code, industry_code)
+        regions, region_filter_codes, region_group_expr, industry_filter_codes, industries, group_expr = await self._cross_codes(session, region_code, industry_code)
         table = "fact_daily_energy" if metric == "energy" else "fact_load_15m"
         aggregate = "SUM(value)" if metric == "energy" else "MAX(value)"
-        current_params: dict[str, Any] = {"start_date": periods.current.start, "end_date": periods.current.end, "regions": regions, "industries": industry_filter_codes}
-        compare_params: dict[str, Any] = {"start_date": periods.compare.start, "end_date": periods.compare.end, "regions": regions, "industries": industry_filter_codes}
+        current_params: dict[str, Any] = {"start_date": periods.current.start, "end_date": periods.current.end, "regions": region_filter_codes, "industries": industry_filter_codes}
+        compare_params: dict[str, Any] = {"start_date": periods.compare.start, "end_date": periods.compare.end, "regions": region_filter_codes, "industries": industry_filter_codes}
         group_sql = "f.industry_code" if group_expr == "industry_code" else "di.major_code"
         cross_filters = ["f.stat_date BETWEEN :start_date AND :end_date", "f.region_code = ANY(:regions)", "f.industry_code = ANY(:industries)"]
         if metric == "load" and periods.hour is not None:
@@ -81,7 +96,7 @@ class AnalysisService:
             current_params["hour"] = periods.hour
             compare_params["hour"] = periods.hour
         base_where = " AND ".join(cross_filters)
-        sql = f"SELECT f.region_code, {group_sql} AS industry_code, {aggregate.replace('value', 'f.value')} AS value FROM power_analysis.{table} f JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code WHERE {base_where} GROUP BY f.region_code, {group_sql}"
+        sql = f"SELECT {region_group_expr} AS region_code, {group_sql} AS industry_code, {aggregate.replace('value', 'f.value')} AS value FROM power_analysis.{table} f JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code JOIN power_analysis.dim_region dr ON dr.region_code=f.region_code WHERE {base_where} GROUP BY {region_group_expr}, {group_sql}"
         current_result = await session.execute(text(sql), current_params)
         compare_result = await session.execute(text(sql), compare_params)
         current = {(row["region_code"], row["industry_code"]): row["value"] or Decimal(0) for row in current_result.mappings().all()}
@@ -169,3 +184,23 @@ class AnalysisService:
         if metric == "load":
             notices.append("负荷各地区、行业分别取统计周期内最大值")
         return {"metric_type": metric, "dimension": dimension, "period": {"granularity": periods.granularity, "hour": periods.hour, "current_start": periods.current.start, "current_end": periods.current.end, "compare_start": periods.compare.start, "compare_end": periods.compare.end, "previous_start": periods.previous.start, "previous_end": periods.previous.end, "previous_compare_start": periods.previous_compare.start, "previous_compare_end": periods.previous_compare.end}, "total_current": total_current, "total_compare": total_compare, "total_change": total_current - total_compare, "growth_rate": growth, "previous_growth_rate": previous_growth, "growth_difference_pp": None if growth is None or previous_growth is None else growth - previous_growth, "rows": rows, "notices": notices}
+
+    async def trend(
+        self,
+        session: AsyncSession,
+        metric: str,
+        dimension: str,
+        periods: list[PeriodSet],
+        region_code: str | None,
+        industry_code: str | None,
+    ) -> dict[str, Any]:
+        points = [
+            await self.analyze(session, metric, dimension, period, region_code, industry_code)
+            for period in periods
+        ]
+        notices: list[str] = []
+        for point in points:
+            for notice in point.get("notices", []):
+                if notice not in notices:
+                    notices.append(notice)
+        return {"metric_type": metric, "dimension": dimension, "points": points, "notices": notices}

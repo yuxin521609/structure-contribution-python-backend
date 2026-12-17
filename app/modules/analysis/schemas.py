@@ -43,6 +43,22 @@ class AnalysisResponse(BaseModel):
     notices: list[str] = Field(default_factory=list)
 
 
+class TrendResponse(BaseModel):
+    metric_type: Literal["energy", "load"]
+    dimension: Literal["industry", "sector", "region"]
+    points: list[AnalysisResponse]
+    notices: list[str] = Field(default_factory=list)
+
+
+class OverviewResponse(BaseModel):
+    metric_type: Literal["energy", "load"]
+    period: PeriodResponse
+    industry: AnalysisResponse
+    sector: AnalysisResponse
+    region: AnalysisResponse
+    notices: list[str] = Field(default_factory=list)
+
+
 class CrossCell(BaseModel):
     code: str
     name: str

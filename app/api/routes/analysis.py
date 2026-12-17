@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.modules.analysis.schemas import AnalysisResponse as ServiceAnalysisResponse
-from app.modules.analysis.schemas import CrossResponse
+from app.modules.analysis.schemas import CrossResponse, OverviewResponse, TrendResponse
 from app.modules.analysis.service import AnalysisService
 from app.modules.common.periods import build_periods
 
@@ -104,5 +104,63 @@ async def cross_analysis(
     try:
         periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
         return await service.cross(session, metric, periods, region_code, industry_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/overview", response_model=OverviewResponse)
+async def overview_analysis(
+    metric: str = Query("energy", pattern="^(energy|load)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    anchor: date = Query(...),
+    range_end: date | None = None,
+    hour: int | None = Query(None, ge=0, le=23),
+    region_code: str | None = None,
+    industry_code: str | None = None,
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> OverviewResponse:
+    try:
+        periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
+        results = {
+            dimension: await service.analyze(session, metric, dimension, periods, region_code, industry_code)
+            for dimension in ("industry", "sector", "region")
+        }
+        return {
+            "metric_type": metric,
+            "period": results["industry"]["period"],
+            "industry": results["industry"],
+            "sector": results["sector"],
+            "region": results["region"],
+            "notices": list(dict.fromkeys(notice for result in results.values() for notice in result["notices"])),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/trend", response_model=TrendResponse)
+async def trend_analysis(
+    metric: str = Query("energy", pattern="^(energy|load)$"),
+    dimension: str = Query("industry", pattern="^(industry|sector|region)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    anchor: list[date] = Query(..., min_length=1, max_length=24),
+    range_end: list[date] | None = Query(None),
+    hour: int | None = Query(None, ge=0, le=23),
+    region_code: str | None = None,
+    industry_code: str | None = None,
+    session: AsyncSession = Depends(get_db),  # noqa: B008
+) -> TrendResponse:
+    try:
+        if range_end is not None and len(range_end) not in {0, len(anchor)}:
+            raise ValueError("走势周期的结束日期数量必须与起始日期一致")
+        periods = [
+            build_periods(
+                granularity,
+                current_anchor,
+                hour=hour,
+                range_end=(range_end[index] if range_end else None),
+            )
+            for index, current_anchor in enumerate(anchor)
+        ]
+        return await service.trend(session, metric, dimension, periods, region_code, industry_code)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
