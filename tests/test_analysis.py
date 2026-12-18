@@ -54,3 +54,22 @@ def test_chinese_import_headers_map_to_backend_fields() -> None:
     assert rows[0]["metric_type"] == "energy"
     assert rows[0]["region_code"] == "110000"
     assert rows[0]["unit"] == "kWh"
+
+
+def test_xlsx_import_reads_the_blank_import_sheet() -> None:
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    example = workbook.active
+    example.title = "填写示例"
+    example.append(["指标类型", "统计日期", "地区编码", "行业编码", "时间点", "数值", "单位", "备注"])
+    example.append(["load", "2025-12-01", "110000", "IND_021", "00:00", 29120, "MW", "示例"])
+    target = workbook.create_sheet("导入数据")
+    target.append(["指标类型", "统计日期", "地区编码", "行业编码", "时间点", "数值", "单位", "备注"])
+    target.append(["energy", "2025-12-01", "110000", "IND_021", None, 1234.56, "kWh", "实际数据"])
+    stream = BytesIO()
+    workbook.save(stream)
+    rows = read_rows("模板.xlsx", stream.getvalue())
+    assert len(rows) == 1
+    assert rows[0]["metric_type"] == "energy"

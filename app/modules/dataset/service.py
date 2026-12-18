@@ -67,7 +67,8 @@ def read_rows(filename: str, content: bytes) -> list[dict[str, Any]]:
         return [{canonical: row.get(source) for canonical, source in zip(mapped, reader.fieldnames or [])} for row in reader]
     if filename.lower().endswith(".xlsx"):
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        rows = list(workbook.active.values)
+        sheet = workbook["导入数据"] if "导入数据" in workbook.sheetnames else workbook.active
+        rows = list(sheet.values)
         if not rows:
             raise ValueError("模板没有表头")
         mapped = normalize(list(rows[0]))
