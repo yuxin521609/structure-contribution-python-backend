@@ -64,11 +64,10 @@ class AnalysisService:
             else:
                 group_codes = industries
         else:
-            result = await session.execute(text("SELECT industry_code FROM power_analysis.dim_industry WHERE active AND level_type='major' ORDER BY sort_order, industry_code"))
-            group_codes = list(result.scalars())
-            detail_result = await session.execute(text("SELECT industry_code FROM power_analysis.dim_industry WHERE active AND major_code = ANY(:codes)"), {"codes": group_codes})
-            industries = list(detail_result.scalars())
-            group_expr = "major_code"
+            # 原型的交叉定位按四个产业展示列；行业 11 大类在“按行业”拆解模块展示。
+            group_codes = ["IND_003", "IND_004", "IND_005", "IND_006"]
+            industries = group_codes
+            group_expr = "industry_code"
         if not group_codes:
             raise ValueError("没有可用于交叉定位的行业")
         return regions, scoped_regions, region_group_expr, industries, group_codes, group_expr
