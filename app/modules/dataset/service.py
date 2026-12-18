@@ -10,6 +10,17 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 HEADERS = ["metric_type", "stat_date", "region_code", "industry_code", "time_point", "value", "unit", "remark"]
+HEADER_ALIASES = {
+    "指标类型": "metric_type", "metric_type": "metric_type",
+    "统计日期": "stat_date", "stat_date": "stat_date",
+    "地区编码": "region_code", "region_code": "region_code",
+    "行业编码": "industry_code", "industry_code": "industry_code",
+    "时间点": "time_point", "time_point": "time_point",
+    "数值": "value", "value": "value",
+    "单位": "unit", "unit": "unit",
+    "备注": "remark", "remark": "remark",
+}
+UNIT_ALIASES = {"千瓦时": "kWh", "千瓦": "kW", "兆瓦": "MW", "万千瓦": "万kW"}
 
 
 def _date(value: Any) -> date:
@@ -43,17 +54,24 @@ def _value(raw: Any) -> Decimal:
 
 
 def read_rows(filename: str, content: bytes) -> list[dict[str, Any]]:
+    def normalize(fieldnames: list[Any] | None) -> list[str]:
+        names = [str(value or "").strip().lstrip("\ufeff") for value in (fieldnames or [])]
+        mapped = [HEADER_ALIASES.get(name) for name in names]
+        if mapped != HEADERS:
+            raise ValueError("模板字段不完整或顺序错误，请使用页面下载的中文模板")
+        return mapped
+
     if filename.lower().endswith(".csv"):
         reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
-        if reader.fieldnames != HEADERS:
-            raise ValueError("表头必须严格使用导入模板")
-        return [dict(row) for row in reader]
+        mapped = normalize(reader.fieldnames)
+        return [{canonical: row.get(source) for canonical, source in zip(mapped, reader.fieldnames or [])} for row in reader]
     if filename.lower().endswith(".xlsx"):
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         rows = list(workbook.active.values)
-        if not rows or list(rows[0]) != HEADERS:
-            raise ValueError("表头必须严格使用导入模板")
-        return [dict(zip(HEADERS, row)) for row in rows[1:] if any(v not in (None, "") for v in row)]
+        if not rows:
+            raise ValueError("模板没有表头")
+        mapped = normalize(list(rows[0]))
+        return [dict(zip(mapped, row)) for row in rows[1:] if any(v not in (None, "") for v in row)]
     raise ValueError("只支持 .csv 或 .xlsx 文件")
 
 
@@ -68,6 +86,8 @@ class DatasetService:
             rows = read_rows(filename, content)
         except ValueError as exc:
             rows, errors = [], [{"row_no": 1, "field_name": "header", "error_code": "INVALID_FILE", "message": str(exc)}]
+        if not rows and not errors:
+            errors.append({"row_no": 2, "field_name": "row", "error_code": "EMPTY_FILE", "message": "文件没有可导入的数据行"})
         batch = (await session.execute(text("""
             INSERT INTO power_analysis.import_batch(file_name,file_sha256,file_size_bytes,status,operator_id,total_rows)
             VALUES (:filename,:digest,:size,'VALIDATING',:operator,:total) RETURNING batch_id
@@ -81,9 +101,13 @@ class DatasetService:
         for row_no, row in enumerate(rows, 2):
             try:
                 metric, region, industry, unit = (str(row.get(key) or "").strip() for key in ("metric_type", "region_code", "industry_code", "unit"))
+                unit = UNIT_ALIASES.get(unit, unit)
                 stat_date, point = _date(row.get("stat_date")), _time(row.get("time_point"))
                 if metric not in {"energy", "load"} or not region or not industry or not unit:
                     raise ValueError("指标、地区、行业和单位均为必填")
+                expected_unit = "kWh" if metric == "energy" else "MW"
+                if unit != expected_unit:
+                    raise ValueError(f"{metric} 指标单位必须为 {expected_unit}")
                 if region not in regions or industry not in industries:
                     raise ValueError("地区或行业编码不存在、已停用或不可导入")
                 if stat_date > as_of:

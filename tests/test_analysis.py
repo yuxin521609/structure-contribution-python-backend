@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.modules.common.periods import apply_compare_mode, build_periods
+from app.modules.dataset.service import read_rows
 
 client = TestClient(app)
 
@@ -45,3 +46,11 @@ def test_period_boundaries_match_business_rules() -> None:
     custom = apply_compare_mode(build_periods("month", date(2026, 10, 1), as_of=as_of), "custom", date(2026, 7, 1), as_of=as_of)
     assert (custom.previous.start, custom.previous.end) == (date(2026, 9, 1), date(2026, 9, 30))
     assert (custom.previous_compare.start, custom.previous_compare.end) == (date(2026, 6, 1), date(2026, 6, 30))
+
+
+def test_chinese_import_headers_map_to_backend_fields() -> None:
+    content = "指标类型,统计日期,地区编码,行业编码,时间点,数值,单位,备注\nenergy,2025-12-01,110000,IND_021,,1234.56,kWh,示例\n".encode("utf-8-sig")
+    rows = read_rows("模板.csv", content)
+    assert rows[0]["metric_type"] == "energy"
+    assert rows[0]["region_code"] == "110000"
+    assert rows[0]["unit"] == "kWh"
