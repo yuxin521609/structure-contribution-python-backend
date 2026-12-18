@@ -9,7 +9,7 @@ from app.db.session import get_db
 from app.modules.analysis.schemas import AnalysisResponse as ServiceAnalysisResponse
 from app.modules.analysis.schemas import CrossResponse, OverviewResponse, TrendResponse
 from app.modules.analysis.service import AnalysisService
-from app.modules.common.periods import build_periods
+from app.modules.common.periods import apply_compare_mode, build_periods
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 service = AnalysisService()
@@ -78,13 +78,21 @@ async def analysis(
     granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
     anchor: date = Query(...),  # noqa: B008  # noqa: B008
     range_end: date | None = None,
+    compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
+    compare_anchor: date | None = None,
+    compare_range_end: date | None = None,
     hour: int | None = Query(None, ge=0, le=23),
     region_code: str | None = None,
     industry_code: str | None = None,
     session: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> ServiceAnalysisResponse:
     try:
-        periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
+        periods = apply_compare_mode(
+            build_periods(granularity, anchor, hour=hour, range_end=range_end),
+            compare_mode,
+            compare_anchor,
+            compare_range_end,
+        )
         return await service.analyze(session, metric, dimension, periods, region_code, industry_code)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -96,13 +104,21 @@ async def cross_analysis(
     granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
     anchor: date = Query(...),  # noqa: B008
     range_end: date | None = None,
+    compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
+    compare_anchor: date | None = None,
+    compare_range_end: date | None = None,
     hour: int | None = Query(None, ge=0, le=23),
     region_code: str | None = None,
     industry_code: str | None = None,
     session: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> CrossResponse:
     try:
-        periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
+        periods = apply_compare_mode(
+            build_periods(granularity, anchor, hour=hour, range_end=range_end),
+            compare_mode,
+            compare_anchor,
+            compare_range_end,
+        )
         return await service.cross(session, metric, periods, region_code, industry_code)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -114,13 +130,21 @@ async def overview_analysis(
     granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
     anchor: date = Query(...),
     range_end: date | None = None,
+    compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
+    compare_anchor: date | None = None,
+    compare_range_end: date | None = None,
     hour: int | None = Query(None, ge=0, le=23),
     region_code: str | None = None,
     industry_code: str | None = None,
     session: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> OverviewResponse:
     try:
-        periods = build_periods(granularity, anchor, hour=hour, range_end=range_end)
+        periods = apply_compare_mode(
+            build_periods(granularity, anchor, hour=hour, range_end=range_end),
+            compare_mode,
+            compare_anchor,
+            compare_range_end,
+        )
         results = {
             dimension: await service.analyze(session, metric, dimension, periods, region_code, industry_code)
             for dimension in ("industry", "sector", "region")
@@ -144,6 +168,9 @@ async def trend_analysis(
     granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
     anchor: list[date] = Query(..., min_length=1, max_length=24),
     range_end: list[date] | None = Query(None),
+    compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
+    compare_anchor: date | None = None,
+    compare_range_end: date | None = None,
     hour: int | None = Query(None, ge=0, le=23),
     region_code: str | None = None,
     industry_code: str | None = None,
@@ -153,11 +180,16 @@ async def trend_analysis(
         if range_end is not None and len(range_end) not in {0, len(anchor)}:
             raise ValueError("走势周期的结束日期数量必须与起始日期一致")
         periods = [
-            build_periods(
-                granularity,
-                current_anchor,
-                hour=hour,
-                range_end=(range_end[index] if range_end else None),
+            apply_compare_mode(
+                build_periods(
+                    granularity,
+                    current_anchor,
+                    hour=hour,
+                    range_end=(range_end[index] if range_end else None),
+                ),
+                compare_mode,
+                compare_anchor,
+                compare_range_end,
             )
             for index, current_anchor in enumerate(anchor)
         ]
