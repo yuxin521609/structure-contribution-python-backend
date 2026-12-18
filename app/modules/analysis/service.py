@@ -177,7 +177,7 @@ class AnalysisService:
             contribution = _rate(change, total_compare)
             previous_contribution = _rate(previous.get(code, Decimal(0)) - previous_compare.get(code, Decimal(0)), previous_base)
             rows.append({"code": code, "name": names.get(code, code), "current_value": value, "compare_value": base, "change_value": change, "contribution_pp": contribution, "contribution_rate": _rate(change, total_current - total_compare), "own_growth_rate": _rate(change, base), "contribution_change_pp": None if contribution is None or previous_contribution is None else contribution - previous_contribution})
-        rows.sort(key=lambda item: abs(item["contribution_pp"] or 0), reverse=True)
+        rows.sort(key=lambda item: abs(item["contribution_change_pp"] or item["contribution_pp"] or 0), reverse=True)
         notices = []
         if total_compare == 0:
             notices.append("对比期总量为 0，增速和拉动百分点无法计算")
