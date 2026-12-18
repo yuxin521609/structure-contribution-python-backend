@@ -1,0 +1,232 @@
+[
+  {
+    "metric": "energy",
+    "period": {
+      "granularity": "month",
+      "hour": null,
+      "current_start": "2026-12-01",
+      "current_end": "2026-12-17",
+      "compare_start": "2025-12-01",
+      "compare_end": "2025-12-17",
+      "previous_start": "2026-11-01",
+      "previous_end": "2026-11-30",
+      "previous_compare_start": "2025-11-01",
+      "previous_compare_end": "2025-11-30"
+    },
+    "dimensions": {
+      "industry": {
+        "total_current": 522028800.0,
+        "total_compare": 492480000.0,
+        "total_change": 29548800.0,
+        "growth_rate": 6.0,
+        "previous_growth_rate": 6.075,
+        "growth_difference_pp": -0.075,
+        "row_count": 4,
+        "sum_contribution_pp": 6.0,
+        "sum_contribution_change_pp": -0.075,
+        "first_row": {
+          "code": "IND_004",
+          "name": "第二产业",
+          "current_value": 266234688.0,
+          "compare_value": 251164800.0,
+          "change_value": 15069888.0,
+          "contribution_pp": 3.06,
+          "contribution_rate": 51.0,
+          "own_growth_rate": 6.0,
+          "contribution_change_pp": -0.765
+        }
+      },
+      "sector": {
+        "total_current": 558570816.0,
+        "total_compare": 526953600.0,
+        "total_change": 31617216.0,
+        "growth_rate": 6.0,
+        "previous_growth_rate": 5.897196261682243,
+        "growth_difference_pp": 0.102803738317757,
+        "row_count": 11,
+        "sum_contribution_pp": 6.0,
+        "sum_contribution_change_pp": 0.10280373831775699,
+        "first_row": {
+          "code": "IND_021",
+          "name": "二、工业",
+          "current_value": 219252096.0,
+          "compare_value": 206841600.0,
+          "change_value": 12410496.0,
+          "contribution_pp": 2.3551401869158877,
+          "contribution_rate": 39.25233644859813,
+          "own_growth_rate": 6.0,
+          "contribution_change_pp": -0.7850467289719626
+        }
+      },
+      "region": {
+        "total_current": 522028800.0,
+        "total_compare": 492480000.0,
+        "total_change": 29548800.0,
+        "growth_rate": 6.0,
+        "previous_growth_rate": 6.075,
+        "growth_difference_pp": -0.075,
+        "row_count": 27,
+        "sum_contribution_pp": 6.0,
+        "sum_contribution_change_pp": -0.075,
+        "first_row": {
+          "code": "540000",
+          "name": "西藏",
+          "current_value": 21539200.0,
+          "compare_value": 20320000.0,
+          "change_value": 1219200.0,
+          "contribution_pp": 0.2475633528265107,
+          "contribution_rate": 4.126055880441846,
+          "own_growth_rate": 6.0,
+          "contribution_change_pp": -0.003094541910331384
+        }
+      }
+    },
+    "elapsed": 0.128,
+    "cross_rows": [
+      {
+        "code": "510000",
+        "name": "四川",
+        "row_pp": 0.34802276767706947,
+        "overview_pp": 0.22612085769980506
+      },
+      {
+        "code": "410000",
+        "name": "河南",
+        "row_pp": 0.3200023903073039,
+        "overview_pp": 0.2222222222222222
+      },
+      {
+        "code": "340000",
+        "name": "安徽",
+        "row_pp": 0.3040470890538865,
+        "overview_pp": 0.21442495126705652
+      },
+      {
+        "code": "370000",
+        "name": "山东",
+        "row_pp": 0.30103530185099425,
+        "overview_pp": 0.20662768031189083
+      },
+      {
+        "code": "430000",
+        "name": "湖南",
+        "row_pp": 0.2596411551160046,
+        "overview_pp": 0.2202729044834308
+      },
+      {
+        "code": "210000",
+        "name": "辽宁",
+        "row_pp": 0.25569714806459803,
+        "overview_pp": 0.2300194931773879
+      },
+      {
+        "code": "320000",
+        "name": "江苏",
+        "row_pp": 0.24983491940182562,
+        "overview_pp": 0.21052631578947367
+      },
+      {
+        "code": "420000",
+        "name": "湖北",
+        "row_pp": 0.2379491163332686,
+        "overview_pp": 0.21832358674463936
+      },
+      {
+        "code": "620000",
+        "name": "甘肃",
+        "row_pp": 0.22663698701764345,
+        "overview_pp": 0.23976608187134502
+      },
+      {
+        "code": "230000",
+        "name": "黑龙江",
+        "row_pp": 0.22082854026920837,
+        "overview_pp": 0.23391812865497075
+      }
+    ]
+  },
+  {
+    "metric": "load",
+    "period": {
+      "granularity": "month",
+      "hour": null,
+      "current_start": "2026-12-01",
+      "current_end": "2026-12-17",
+      "compare_start": "2025-12-01",
+      "compare_end": "2025-12-17",
+      "previous_start": "2026-11-01",
+      "previous_end": "2026-11-30",
+      "previous_compare_start": "2025-11-01",
+      "previous_compare_end": "2025-11-30"
+    },
+    "dimensions": {
+      "industry": {
+        "total_current": 13655.0,
+        "total_compare": 13020.0,
+        "total_change": 635.0,
+        "growth_rate": 4.8771121351766515,
+        "previous_growth_rate": 5.925691244239632,
+        "growth_difference_pp": -1.0485791090629801,
+        "row_count": 4,
+        "sum_contribution_pp": 4.8771121351766515,
+        "sum_contribution_change_pp": -1.04857910906298,
+        "first_row": {
+          "code": "IND_004",
+          "name": "第二产业",
+          "current_value": 6880.85,
+          "compare_value": 6557.0,
+          "change_value": 323.85,
+          "contribution_pp": 2.487327188940092,
+          "contribution_rate": 51.0,
+          "own_growth_rate": 4.938996492298307,
+          "contribution_change_pp": -1.243663594470046
+        }
+      },
+      "sector": {
+        "total_current": 15148.45,
+        "total_compare": 14469.0,
+        "total_change": 679.45,
+        "growth_rate": 4.695901582694035,
+        "previous_growth_rate": 5.538530651738199,
+        "growth_difference_pp": -0.8426290690441633,
+        "row_count": 11,
+        "sum_contribution_pp": 4.695901582694035,
+        "sum_contribution_change_pp": -0.8426290690441633,
+        "first_row": {
+          "code": "IND_021",
+          "name": "二、工业",
+          "current_value": 5680.7,
+          "compare_value": 5414.0,
+          "change_value": 266.7,
+          "contribution_pp": 1.8432510885341074,
+          "contribution_rate": 39.25233644859813,
+          "own_growth_rate": 4.926117473217584,
+          "contribution_change_pp": -1.1059506531204644
+        }
+      },
+      "region": {
+        "total_current": 166986.9,
+        "total_compare": 159138.0,
+        "total_change": 7848.9,
+        "growth_rate": 4.9321343739396,
+        "previous_growth_rate": 7.398201560909399,
+        "growth_difference_pp": -2.4660671869698,
+        "row_count": 27,
+        "sum_contribution_pp": 4.9321343739396,
+        "sum_contribution_change_pp": -2.4660671869698,
+        "first_row": {
+          "code": "540000",
+          "name": "西藏",
+          "current_value": 6880.85,
+          "compare_value": 6557.0,
+          "change_value": 323.85,
+          "contribution_pp": 0.20350262036722844,
+          "contribution_rate": 4.126055880441846,
+          "own_growth_rate": 4.938996492298307,
+          "contribution_change_pp": -0.10175131018361422
+        }
+      }
+    },
+    "elapsed": 5.376
+  }
+]

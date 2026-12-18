@@ -2,7 +2,7 @@ import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-GRANULARITIES = {"year", "half_year", "quarter", "month", "week", "day", "hour", "range"}
+GRANULARITIES = {"year", "half_year", "quarter", "month", "dekad", "week", "day", "hour", "range"}
 
 
 @dataclass(frozen=True)
@@ -26,11 +26,12 @@ def _last_day(year: int, month: int) -> int:
 
 
 def _shift_year(period: Period, years: int) -> Period:
-    year = period.end.year + years
-    return Period(
-        period.start.replace(year=period.start.year + years),
-        period.end.replace(year=year, day=min(period.end.day, _last_day(year, period.end.month))),
-    )
+    def shift(value: date) -> date:
+        year = value.year + years
+        return value.replace(year=year, day=min(value.day, _last_day(year, value.month)))
+
+    start = shift(period.start)
+    return Period(start, start + (period.end - period.start))
 
 
 def _previous_equal_period(granularity: str, period: Period) -> Period:
@@ -44,6 +45,9 @@ def _previous_equal_period(granularity: str, period: Period) -> Period:
         previous_end = period.start - timedelta(days=1)
         return Period(previous_end - length, previous_end)
     previous_raw = _period(granularity, period.start - timedelta(days=1))
+    current_raw = _period(granularity, period.start)
+    if period.end == current_raw.end:
+        return previous_raw
     return Period(previous_raw.start, min(previous_raw.end, previous_raw.start + length))
 
 
@@ -60,6 +64,10 @@ def _period(granularity: str, anchor: date, end: date | None = None) -> Period:
         return Period(date(anchor.year, month, 1), date(anchor.year, month + 2, _last_day(anchor.year, month + 2)))
     if granularity == "month":
         return Period(date(anchor.year, anchor.month, 1), date(anchor.year, anchor.month, _last_day(anchor.year, anchor.month)))
+    if granularity == "dekad":
+        start_day = 1 if anchor.day <= 10 else 11 if anchor.day <= 20 else 21
+        end_day = 10 if start_day == 1 else 20 if start_day == 11 else _last_day(anchor.year, anchor.month)
+        return Period(date(anchor.year, anchor.month, start_day), date(anchor.year, anchor.month, end_day))
     if granularity == "week":
         start = anchor - timedelta(days=anchor.weekday())
         return Period(start, start + timedelta(days=6))
@@ -87,7 +95,7 @@ def build_periods(granularity: str, anchor: date, as_of: date | None = None, hou
         previous = Period(previous_end - (current.end - current.start), previous_end)
     else:
         previous_raw = _period(granularity, current.start - timedelta(days=1))
-        previous = Period(previous_raw.start, min(previous_raw.end, as_of))
+        previous = previous_raw
     return PeriodSet(granularity, current, _shift_year(current, -1), previous, _shift_year(previous, -1), hour)
 
 
@@ -105,6 +113,10 @@ def apply_compare_mode(
     the supplied anchor and the same granularity/length as the current period.
     """
     if compare_mode == "yoy":
+        if periods.granularity == "week":
+            compare = Period(periods.current.start - timedelta(days=364), periods.current.end - timedelta(days=364))
+            previous_compare = Period(periods.previous.start - timedelta(days=364), periods.previous.end - timedelta(days=364))
+            return PeriodSet(periods.granularity, periods.current, compare, periods.previous, previous_compare, periods.hour)
         return periods
     if compare_mode not in {"mom", "custom"}:
         raise ValueError("不支持的对比方式")
@@ -122,11 +134,9 @@ def apply_compare_mode(
             compare = Period(compare_anchor, compare_end)
         else:
             compare = _period(periods.granularity, compare_anchor)
-            # A partially completed current period keeps the same observed
-            # length when the custom date refers to the same grain.
-            current_length = periods.current.end - periods.current.start
-            if current_length < (compare.end - compare.start):
-                compare = Period(compare.start, min(compare.end, compare.start + current_length))
+
+    if compare.end >= periods.current.start:
+        raise ValueError("对比周期必须早于统计周期")
 
     as_of = as_of or (date.today() - timedelta(days=1))
     if compare.start > as_of:
@@ -135,9 +145,9 @@ def apply_compare_mode(
     if compare.end < compare.start:
         raise ValueError("对比周期没有可分析数据")
 
-    # The previous contribution series is based on the comparison period and
-    # its own preceding period. This keeps contribution-change meaningful for
-    # both month-on-month and custom comparisons.
-    previous = compare
-    previous_compare = _previous_equal_period(periods.granularity, compare)
+    previous = _previous_equal_period(periods.granularity, periods.current)
+    if compare_mode == "mom":
+        previous_compare = _previous_equal_period(periods.granularity, compare)
+    else:
+        previous_compare = _previous_equal_period(periods.granularity, compare)
     return PeriodSet(periods.granularity, periods.current, compare, previous, previous_compare, periods.hour)

@@ -75,7 +75,7 @@ async def preview(request: AnalysisRequest) -> DemoAnalysisResponse:
 async def analysis(
     metric: str = Query("energy", pattern="^(energy|load)$"),
     dimension: str = Query("industry", pattern="^(industry|sector|region)$"),
-    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|dekad|week|day|hour|range)$"),
     anchor: date = Query(...),  # noqa: B008  # noqa: B008
     range_end: date | None = None,
     compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
@@ -101,7 +101,7 @@ async def analysis(
 @router.get("/cross", response_model=CrossResponse)
 async def cross_analysis(
     metric: str = Query("energy", pattern="^(energy|load)$"),
-    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|dekad|week|day|hour|range)$"),
     anchor: date = Query(...),  # noqa: B008
     range_end: date | None = None,
     compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
@@ -127,7 +127,7 @@ async def cross_analysis(
 @router.get("/overview", response_model=OverviewResponse)
 async def overview_analysis(
     metric: str = Query("energy", pattern="^(energy|load)$"),
-    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|dekad|week|day|hour|range)$"),
     anchor: date = Query(...),
     range_end: date | None = None,
     compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
@@ -165,7 +165,7 @@ async def overview_analysis(
 async def trend_analysis(
     metric: str = Query("energy", pattern="^(energy|load)$"),
     dimension: str = Query("industry", pattern="^(industry|sector|region)$"),
-    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|week|day|hour|range)$"),
+    granularity: str = Query("month", pattern="^(year|half_year|quarter|month|dekad|week|day|hour|range)$"),
     anchor: list[date] = Query(..., min_length=1, max_length=24),
     range_end: list[date] | None = Query(None),
     compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
@@ -179,6 +179,7 @@ async def trend_analysis(
     try:
         if range_end is not None and len(range_end) not in {0, len(anchor)}:
             raise ValueError("走势周期的结束日期数量必须与起始日期一致")
+        reference_anchor = anchor[-1]
         periods = [
             apply_compare_mode(
                 build_periods(
@@ -188,8 +189,16 @@ async def trend_analysis(
                     range_end=(range_end[index] if range_end else None),
                 ),
                 compare_mode,
-                compare_anchor,
-                compare_range_end,
+                (
+                    compare_anchor + (current_anchor - reference_anchor)
+                    if compare_mode == "custom" and compare_anchor is not None
+                    else compare_anchor
+                ),
+                (
+                    compare_range_end + (current_anchor - reference_anchor)
+                    if compare_mode == "custom" and compare_range_end is not None
+                    else compare_range_end
+                ),
             )
             for index, current_anchor in enumerate(anchor)
         ]

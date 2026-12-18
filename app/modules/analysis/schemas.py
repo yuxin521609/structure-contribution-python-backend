@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 
 class PeriodResponse(BaseModel):
-    granularity: str
+    granularity: Literal["year", "half_year", "quarter", "month", "dekad", "week", "day", "hour", "range"]
     hour: int | None
     current_start: date
     current_end: date
