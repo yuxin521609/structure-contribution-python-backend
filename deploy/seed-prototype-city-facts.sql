@@ -26,7 +26,7 @@ WITH batch AS (SELECT batch_id FROM import_batch WHERE file_sha256=repeat('d',64
 INSERT INTO fact_daily_energy(stat_date,region_code,industry_code,value,unit,batch_id)
 SELECT d.stat_date,c.region_code,i.industry_code,round((100000*(1+(c.sort_order%100)/1000.0)*i.factor*CASE WHEN extract(year FROM d.stat_date)=2026 THEN 1.06 ELSE 1 END)::numeric,6),'kWh',b.batch_id
 FROM dates d CROSS JOIN cities c CROSS JOIN industries i CROSS JOIN batch b
-ON CONFLICT(stat_date,region_code,industry_code,unit) DO UPDATE SET value=EXCLUDED.value,batch_id=EXCLUDED.batch_id,imported_at=now();
+ON CONFLICT(stat_date,region_code,industry_code) DO UPDATE SET value=EXCLUDED.value,batch_id=EXCLUDED.batch_id,imported_at=now();
 WITH batch AS (SELECT batch_id FROM import_batch WHERE file_sha256=repeat('d',64)), cities AS (SELECT region_code,sort_order FROM dim_region WHERE hierarchy_level=2 AND active), industries AS (SELECT * FROM (VALUES
         ('IND_003',0.70::numeric),('IND_004',5.10::numeric),('IND_005',2.20::numeric),('IND_006',2.00::numeric)
 ) AS t(industry_code,factor)), dates AS (
@@ -36,6 +36,6 @@ WITH batch AS (SELECT batch_id FROM import_batch WHERE file_sha256=repeat('d',64
 INSERT INTO fact_load_15m(stat_date,time_point,region_code,industry_code,value,unit,batch_id)
 SELECT d.stat_date,(p.point_index*interval '15 minutes')::time,c.region_code,i.industry_code,round((1000*(1+(c.sort_order%100)/1000.0)*i.factor*CASE WHEN extract(year FROM d.stat_date)=2026 THEN 1.05 ELSE 1 END+sin(p.point_index*6.283185307179586/96.0)*80)::numeric,6),'MW',b.batch_id
 FROM dates d CROSS JOIN points p CROSS JOIN cities c CROSS JOIN industries i CROSS JOIN batch b
-ON CONFLICT(stat_date,time_point,region_code,industry_code,unit) DO UPDATE SET value=EXCLUDED.value,batch_id=EXCLUDED.batch_id,imported_at=now();
+ON CONFLICT(stat_date,time_point,region_code,industry_code) DO UPDATE SET value=EXCLUDED.value,batch_id=EXCLUDED.batch_id,imported_at=now();
 UPDATE import_batch b SET total_rows=(SELECT count(*) FROM fact_daily_energy WHERE batch_id=b.batch_id)+(SELECT count(*) FROM fact_load_15m WHERE batch_id=b.batch_id),inserted_rows=(SELECT count(*) FROM fact_daily_energy WHERE batch_id=b.batch_id)+(SELECT count(*) FROM fact_load_15m WHERE batch_id=b.batch_id),finished_at=now() WHERE b.file_sha256=repeat('d',64);
 COMMIT;

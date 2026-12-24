@@ -28,4 +28,4 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 开发联调地区数据：`deploy/seed-demo-regions.sql` 会写入国网经营区、27 个省级/经营区域节点，以及 2025/2026 年 10 月和 12 月的模拟用电量、15 分钟负荷数据；`deploy/seed-prototype-cities.sql` 从单文件原型的固定 `CITY_MAP` 写入 290 个市级节点；`deploy/seed-prototype-city-facts.sql` 写入对应的市级模拟事实数据。脚本只用于开发和验收联调，不代表真实业务数据。
 
-生产部署文件在 `deploy/`：systemd 服务、Nginx 反代片段、独立 PostgreSQL 建库脚本和部署顺序说明。生产环境使用独立的 `structure_contribution` 数据库，不复用知识库数据库。
+生产部署文件在 `deploy/`：`postgres-init.sql` 创建数据库账号和数据库，`install.sql` 创建 schema、业务表、索引、行业字典和基础地区字典，另外提供 systemd 服务、Nginx 反代片段和部署顺序说明。生产环境使用独立的 `structure_contribution` 数据库，不复用知识库数据库。事实数据通过导入接口写入，不在初始化脚本中写入模拟数据。

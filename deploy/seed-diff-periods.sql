@@ -39,7 +39,7 @@ SELECT d.stat_date, r.region_code, i.industry_code,
        round((100000 * (1 + r.sort_order / 100.0) * i.factor * CASE WHEN d.month_offset=1 THEN i.growth ELSE 1 END)::numeric, 6),
        'kWh', b.batch_id
 FROM dates d CROSS JOIN regions r CROSS JOIN industries i CROSS JOIN b
-ON CONFLICT (stat_date, region_code, industry_code, unit) DO UPDATE SET value=EXCLUDED.value, batch_id=EXCLUDED.batch_id, imported_at=now();
+ON CONFLICT (stat_date, region_code, industry_code) DO UPDATE SET value=EXCLUDED.value, batch_id=EXCLUDED.batch_id, imported_at=now();
 
 WITH batch AS (
     SELECT batch_id FROM power_analysis.import_batch WHERE file_sha256=repeat('e', 64)
@@ -67,7 +67,7 @@ SELECT d.stat_date, (p.point_index * interval '15 minutes')::time, r.region_code
        round((1000 * (1 + r.sort_order / 100.0) * i.factor * CASE WHEN d.month_offset=1 THEN i.growth ELSE 1 END + sin(p.point_index * 6.283185307179586 / 96.0) * 80)::numeric, 6),
        'MW', b.batch_id
 FROM dates d CROSS JOIN points p CROSS JOIN regions r CROSS JOIN industries i CROSS JOIN batch b
-ON CONFLICT (stat_date, time_point, region_code, industry_code, unit) DO UPDATE SET value=EXCLUDED.value, batch_id=EXCLUDED.batch_id, imported_at=now();
+ON CONFLICT (stat_date, time_point, region_code, industry_code) DO UPDATE SET value=EXCLUDED.value, batch_id=EXCLUDED.batch_id, imported_at=now();
 
 UPDATE power_analysis.import_batch b SET total_rows=(SELECT count(*) FROM power_analysis.fact_daily_energy WHERE batch_id=b.batch_id)+(SELECT count(*) FROM power_analysis.fact_load_15m WHERE batch_id=b.batch_id), inserted_rows=(SELECT count(*) FROM power_analysis.fact_daily_energy WHERE batch_id=b.batch_id)+(SELECT count(*) FROM power_analysis.fact_load_15m WHERE batch_id=b.batch_id), finished_at=now() WHERE file_sha256=repeat('e', 64);
 COMMIT;

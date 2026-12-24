@@ -128,7 +128,7 @@ async def cross_analysis(
 async def overview_analysis(
     metric: str = Query("energy", pattern="^(energy|load)$"),
     granularity: str = Query("month", pattern="^(year|half_year|quarter|month|dekad|week|day|hour|range)$"),
-    anchor: date = Query(...),
+    anchor: date = Query(...),  # noqa: B008
     range_end: date | None = None,
     compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
     compare_anchor: date | None = None,
@@ -166,8 +166,8 @@ async def trend_analysis(
     metric: str = Query("energy", pattern="^(energy|load)$"),
     dimension: str = Query("industry", pattern="^(industry|sector|region)$"),
     granularity: str = Query("month", pattern="^(year|half_year|quarter|month|dekad|week|day|hour|range)$"),
-    anchor: list[date] = Query(..., min_length=1, max_length=24),
-    range_end: list[date] | None = Query(None),
+    anchor: list[date] = Query(..., min_length=1, max_length=24),  # noqa: B008
+    range_end: list[date] | None = Query(None),  # noqa: B008
     compare_mode: str = Query("yoy", pattern="^(yoy|mom|custom)$"),
     compare_anchor: date | None = None,
     compare_range_end: date | None = None,

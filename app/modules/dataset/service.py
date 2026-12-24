@@ -9,18 +9,88 @@ from openpyxl import load_workbook
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time import business_today
+
 HEADERS = ["metric_type", "stat_date", "region_code", "industry_code", "time_point", "value", "unit", "remark"]
 HEADER_ALIASES = {
-    "指标类型": "metric_type", "metric_type": "metric_type",
+    "指标类型": "metric_type", "指标": "metric_type", "metric_type": "metric_type",
     "统计日期": "stat_date", "stat_date": "stat_date",
+    "地区": "region_code", "地区名称": "region_code", "地区路径": "region_code",
     "地区编码": "region_code", "region_code": "region_code",
+    "行业": "industry_code", "行业或产业": "industry_code", "行业名称": "industry_code", "行业路径": "industry_code",
     "行业编码": "industry_code", "industry_code": "industry_code",
     "时间点": "time_point", "time_point": "time_point",
     "数值": "value", "value": "value",
     "单位": "unit", "unit": "unit",
     "备注": "remark", "remark": "remark",
 }
-UNIT_ALIASES = {"千瓦时": "kWh", "千瓦": "kW", "兆瓦": "MW", "万千瓦": "万kW"}
+UNIT_ALIASES = {
+    "千瓦时": "kWh", "千瓦时（kWh）": "kWh", "千瓦时(kWh)": "kWh", "kWh": "kWh",
+    "千瓦": "kW", "兆瓦": "MW", "兆瓦（MW）": "MW", "兆瓦(MW)": "MW", "MW": "MW",
+    "万千瓦": "万kW",
+}
+METRIC_ALIASES = {
+    "energy": "energy", "用电量": "energy", "电量": "energy",
+    "load": "load", "用电负荷": "load", "负荷": "load",
+}
+
+
+def _label_key(value: Any) -> str:
+    return "".join(str(value or "").strip().lower().split()).replace("／", "/").replace(">", "/")
+
+
+def _dictionary_path(code: str, rows_by_code: dict[str, dict[str, Any]], name_key: str, parent_key: str) -> str:
+    names: list[str] = []
+    current = code
+    seen: set[str] = set()
+    while current and current not in seen:
+        seen.add(current)
+        row = rows_by_code.get(current)
+        if not row:
+            break
+        if row.get("region_type") != "nation":
+            names.append(str(row[name_key]))
+        current = row.get(parent_key)
+    return " / ".join(reversed(names))
+
+
+def _resolve_dictionary_value(
+    raw: Any,
+    rows: list[dict[str, Any]],
+    code_key: str,
+    name_key: str,
+    parent_key: str,
+    label: str,
+    selectable_only: bool = False,
+) -> str:
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    rows_by_code = {str(row[code_key]): row for row in rows}
+    if value in rows_by_code:
+        row = rows_by_code[value]
+        if selectable_only and not row.get("selectable", False):
+            raise ValueError(f"{label}编码“{value}”不可导入")
+        return value
+    key = _label_key(value)
+    path_matches = [
+        str(row[code_key])
+        for row in rows
+        if _label_key(_dictionary_path(str(row[code_key]), rows_by_code, name_key, parent_key)) == key
+        and (not selectable_only or row.get("selectable", False))
+    ]
+    if len(path_matches) == 1:
+        return path_matches[0]
+    name_matches = [
+        str(row[code_key])
+        for row in rows
+        if _label_key(row[name_key]) == key and (not selectable_only or row.get("selectable", False))
+    ]
+    if len(name_matches) == 1:
+        return name_matches[0]
+    if len(name_matches) > 1 or len(path_matches) > 1:
+        raise ValueError(f"{label}“{value}”存在多个匹配项，请填写完整路径或编码")
+    raise ValueError(f"{label}“{value}”不存在、已停用或不可导入")
 
 
 def _date(value: Any) -> date:
@@ -48,6 +118,8 @@ def _value(raw: Any) -> Decimal:
         value = Decimal(str(raw).strip())
     except (InvalidOperation, ValueError):
         raise ValueError("数值格式错误") from None
+    if not value.is_finite():
+        raise ValueError("数值必须是有限数字")
     if value < 0:
         raise ValueError("数值不能为负")
     return value
@@ -79,9 +151,6 @@ def read_rows(filename: str, content: bytes) -> list[dict[str, Any]]:
 class DatasetService:
     async def import_file(self, session: AsyncSession, filename: str, content: bytes, operator_id: str | None = None) -> dict[str, Any]:
         digest = hashlib.sha256(content).hexdigest()
-        duplicate = (await session.execute(text("SELECT batch_id FROM power_analysis.import_batch WHERE file_sha256=:digest"), {"digest": digest})).mappings().first()
-        if duplicate:
-            return {"batch_id": duplicate["batch_id"], "status": "DUPLICATE", "total_rows": 0, "inserted_rows": 0, "updated_rows": 0, "error_count": 1, "errors": [{"error_code": "DUPLICATE_FILE", "message": "文件已导入"}]}
         errors: list[dict[str, Any]] = []
         try:
             rows = read_rows(filename, content)
@@ -89,19 +158,59 @@ class DatasetService:
             rows, errors = [], [{"row_no": 1, "field_name": "header", "error_code": "INVALID_FILE", "message": str(exc)}]
         if not rows and not errors:
             errors.append({"row_no": 2, "field_name": "row", "error_code": "EMPTY_FILE", "message": "文件没有可导入的数据行"})
-        batch = (await session.execute(text("""
+        batch_result = (await session.execute(text("""
             INSERT INTO power_analysis.import_batch(file_name,file_sha256,file_size_bytes,status,operator_id,total_rows)
-            VALUES (:filename,:digest,:size,'VALIDATING',:operator,:total) RETURNING batch_id
-        """), {"filename": filename, "digest": digest, "size": len(content), "operator": operator_id, "total": len(rows)})).scalar_one()
-        regions = set((await session.execute(text("SELECT region_code FROM power_analysis.dim_region WHERE active"))).scalars())
-        industries = set((await session.execute(text("SELECT industry_code FROM power_analysis.dim_industry WHERE active AND selectable"))).scalars())
+            VALUES (:filename,:digest,:size,'VALIDATING',:operator,:total)
+            ON CONFLICT (file_sha256) DO NOTHING
+            RETURNING batch_id
+        """), {"filename": filename, "digest": digest, "size": len(content), "operator": operator_id, "total": len(rows)})).scalar_one_or_none()
+        if batch_result is None:
+            duplicate = (await session.execute(text("SELECT batch_id FROM power_analysis.import_batch WHERE file_sha256=:digest"), {"digest": digest})).scalar_one()
+            return {"batch_id": duplicate, "status": "DUPLICATE", "total_rows": 0, "inserted_rows": 0, "updated_rows": 0, "error_count": 1, "errors": [{"error_code": "DUPLICATE_FILE", "message": "文件已导入"}]}
+        batch = batch_result
+        regions = [
+            dict(row)
+            for row in (
+                await session.execute(text("""
+                    SELECT region_code, region_name, region_type, parent_region_code
+                    FROM power_analysis.dim_region
+                    WHERE active
+                """))
+            ).mappings().all()
+        ]
+        industries = [
+            dict(row)
+            for row in (
+                await session.execute(text("""
+                    SELECT industry_code, industry_name, parent_code, selectable
+                    FROM power_analysis.dim_industry
+                    WHERE active
+                """))
+            ).mappings().all()
+        ]
         normalized: list[dict[str, Any]] = []
         seen: set[tuple[Any, ...]] = set()
         points: dict[tuple[Any, ...], set[str]] = {}
-        as_of = date.today() - timedelta(days=1)
+        as_of = business_today() - timedelta(days=1)
         for row_no, row in enumerate(rows, 2):
             try:
-                metric, region, industry, unit = (str(row.get(key) or "").strip() for key in ("metric_type", "region_code", "industry_code", "unit"))
+                metric, region_input, industry_input, unit = (
+                    str(row.get(key) or "").strip()
+                    for key in ("metric_type", "region_code", "industry_code", "unit")
+                )
+                metric = METRIC_ALIASES.get(_label_key(metric), "")
+                region = _resolve_dictionary_value(
+                    region_input, regions, "region_code", "region_name", "parent_region_code", "地区"
+                )
+                industry = _resolve_dictionary_value(
+                    industry_input,
+                    industries,
+                    "industry_code",
+                    "industry_name",
+                    "parent_code",
+                    "行业",
+                    selectable_only=True,
+                )
                 unit = UNIT_ALIASES.get(unit, unit)
                 stat_date, point = _date(row.get("stat_date")), _time(row.get("time_point"))
                 if metric not in {"energy", "load"} or not region or not industry or not unit:
@@ -109,8 +218,6 @@ class DatasetService:
                 expected_unit = "kWh" if metric == "energy" else "MW"
                 if unit != expected_unit:
                     raise ValueError(f"{metric} 指标单位必须为 {expected_unit}")
-                if region not in regions or industry not in industries:
-                    raise ValueError("地区或行业编码不存在、已停用或不可导入")
                 if stat_date > as_of:
                     raise ValueError("日期不得晚于当前日期前一天")
                 if metric == "load" and point is None:
@@ -140,14 +247,14 @@ class DatasetService:
                 result = await session.execute(text("""
                     INSERT INTO power_analysis.fact_daily_energy(stat_date,region_code,industry_code,value,unit,batch_id,source_row_no)
                     VALUES (:date,:region,:industry,:value,:unit,:batch,:row)
-                    ON CONFLICT(stat_date,region_code,industry_code,unit) DO UPDATE SET value=EXCLUDED.value,batch_id=EXCLUDED.batch_id,source_row_no=EXCLUDED.source_row_no,imported_at=now()
+                    ON CONFLICT(stat_date,region_code,industry_code) DO UPDATE SET value=EXCLUDED.value,unit=EXCLUDED.unit,batch_id=EXCLUDED.batch_id,source_row_no=EXCLUDED.source_row_no,imported_at=now()
                     RETURNING (xmax = 0) AS inserted
                 """), item | {"batch": batch})
             else:
                 result = await session.execute(text("""
                     INSERT INTO power_analysis.fact_load_15m(stat_date,time_point,region_code,industry_code,value,unit,batch_id,source_row_no)
                     VALUES (:date,:point,:region,:industry,:value,:unit,:batch,:row)
-                    ON CONFLICT(stat_date,time_point,region_code,industry_code,unit) DO UPDATE SET value=EXCLUDED.value,batch_id=EXCLUDED.batch_id,source_row_no=EXCLUDED.source_row_no,imported_at=now()
+                    ON CONFLICT(stat_date,time_point,region_code,industry_code) DO UPDATE SET value=EXCLUDED.value,unit=EXCLUDED.unit,batch_id=EXCLUDED.batch_id,source_row_no=EXCLUDED.source_row_no,imported_at=now()
                     RETURNING (xmax = 0) AS inserted
                 """), item | {"batch": batch})
             if result.scalar_one():

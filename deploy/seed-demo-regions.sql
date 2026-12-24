@@ -88,7 +88,7 @@ SELECT d.stat_date, r.region_code, i.industry_code,
               CASE WHEN extract(year FROM d.stat_date)=2026 THEN 1.06 ELSE 1 END)::numeric, 6),
        'kWh', b.batch_id
 FROM dates d CROSS JOIN regions r CROSS JOIN industries i CROSS JOIN batch b
-ON CONFLICT (stat_date, region_code, industry_code, unit) DO UPDATE SET
+ON CONFLICT (stat_date, region_code, industry_code) DO UPDATE SET
     value=EXCLUDED.value, batch_id=EXCLUDED.batch_id, imported_at=now();
 
 WITH batch AS (
@@ -124,7 +124,7 @@ SELECT d.stat_date, (p.point_index * interval '15 minutes')::time, r.region_code
               sin(p.point_index * 6.283185307179586 / 96.0) * 80)::numeric, 6),
        'MW', b.batch_id
 FROM dates d CROSS JOIN points p CROSS JOIN regions r CROSS JOIN industries i CROSS JOIN batch b
-ON CONFLICT (stat_date, time_point, region_code, industry_code, unit) DO UPDATE SET
+ON CONFLICT (stat_date, time_point, region_code, industry_code) DO UPDATE SET
     value=EXCLUDED.value, batch_id=EXCLUDED.batch_id, imported_at=now();
 
 UPDATE import_batch b SET

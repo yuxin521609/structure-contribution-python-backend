@@ -2,6 +2,8 @@ import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from app.core.time import business_today
+
 GRANULARITIES = {"year", "half_year", "quarter", "month", "dekad", "week", "day", "hour", "range"}
 
 
@@ -30,8 +32,10 @@ def _shift_year(period: Period, years: int) -> Period:
         year = value.year + years
         return value.replace(year=year, day=min(value.day, _last_day(year, value.month)))
 
-    start = shift(period.start)
-    return Period(start, start + (period.end - period.start))
+    # Shift both boundaries independently. Adding the original number of days
+    # to the shifted start turns 2024-02-29 into 2023-03-01 and makes a leap
+    # year contain an extra day in the comparison period.
+    return Period(shift(period.start), shift(period.end))
 
 
 def _previous_equal_period(granularity: str, period: Period) -> Period:
@@ -79,7 +83,7 @@ def _period(granularity: str, anchor: date, end: date | None = None) -> Period:
 def build_periods(granularity: str, anchor: date, as_of: date | None = None, hour: int | None = None, range_end: date | None = None) -> PeriodSet:
     if granularity not in GRANULARITIES:
         raise ValueError("不支持的统计粒度")
-    as_of = as_of or (date.today() - timedelta(days=1))
+    as_of = as_of or (business_today() - timedelta(days=1))
     if anchor > as_of:
         raise ValueError("分析日期不能晚于当前日期前一天")
     if granularity == "range" and (range_end is None or range_end < anchor):
@@ -133,12 +137,17 @@ def apply_compare_mode(
                 raise ValueError("自定义对比结束日期不能早于开始日期")
             compare = Period(compare_anchor, compare_end)
         else:
-            compare = _period(periods.granularity, compare_anchor)
+            compare_raw = _period(periods.granularity, compare_anchor)
+            observed_length = periods.current.end - periods.current.start
+            compare = Period(
+                compare_raw.start,
+                min(compare_raw.end, compare_raw.start + observed_length),
+            )
 
     if compare.end >= periods.current.start:
         raise ValueError("对比周期必须早于统计周期")
 
-    as_of = as_of or (date.today() - timedelta(days=1))
+    as_of = as_of or (business_today() - timedelta(days=1))
     if compare.start > as_of:
         raise ValueError("对比日期不能晚于当前日期前一天")
     compare = Period(compare.start, min(compare.end, as_of))
