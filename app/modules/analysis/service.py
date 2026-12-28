@@ -106,8 +106,8 @@ class AnalysisService:
         industry_filter_codes = industries
         table = "fact_daily_energy" if metric == "energy" else "fact_load_15m"
         aggregate = "SUM(value)" if metric == "energy" else "MAX(value)"
-        current_params: dict[str, Any] = {"start_date": periods.current.start, "end_date": periods.current.end, "regions": region_filter_codes, "industries": industry_filter_codes}
-        compare_params: dict[str, Any] = {"start_date": periods.compare.start, "end_date": periods.compare.end, "regions": region_filter_codes, "industries": industry_filter_codes}
+        current_params: dict[str, Any] = {"start_date": periods.current.start, "end_date": periods.current.end, "period_days": (periods.current.end - periods.current.start).days + 1, "regions": region_filter_codes, "industries": industry_filter_codes}
+        compare_params: dict[str, Any] = {"start_date": periods.compare.start, "end_date": periods.compare.end, "period_days": (periods.compare.end - periods.compare.start).days + 1, "regions": region_filter_codes, "industries": industry_filter_codes}
         group_sql = "f.industry_code" if group_expr == "industry_code" else "di.major_code"
         cross_filters = ["f.stat_date BETWEEN :start_date AND :end_date", "f.region_code = ANY(:regions)", "f.industry_code = ANY(:industries)"]
         if metric == "load" and periods.hour is not None:
@@ -117,16 +117,20 @@ class AnalysisService:
         base_where = " AND ".join(cross_filters)
         if metric == "load":
             sql = f"""
-                SELECT region_code, industry_code, MAX(value) AS value
+                SELECT region_code, industry_code, SUM(daily_value) / :period_days AS value
                 FROM (
-                    SELECT {region_group_expr} AS region_code, {group_sql} AS industry_code,
-                           f.stat_date, f.time_point, SUM(f.value) AS value
-                    FROM power_analysis.{table} f
-                    JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code
-                    JOIN power_analysis.dim_region dr ON dr.region_code=f.region_code
-                    WHERE {base_where}
-                    GROUP BY {region_group_expr}, {group_sql}, f.stat_date, f.time_point
-                ) grouped
+                    SELECT region_code, industry_code, stat_date, MAX(value) AS daily_value
+                    FROM (
+                        SELECT {region_group_expr} AS region_code, {group_sql} AS industry_code,
+                               f.stat_date, f.time_point, SUM(f.value) AS value
+                        FROM power_analysis.{table} f
+                        JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code
+                        JOIN power_analysis.dim_region dr ON dr.region_code=f.region_code
+                        WHERE {base_where}
+                        GROUP BY {region_group_expr}, {group_sql}, f.stat_date, f.time_point
+                    ) grouped_by_point
+                    GROUP BY region_code, industry_code, stat_date
+                ) grouped_by_day
                 GROUP BY region_code, industry_code
             """
         else:
@@ -161,7 +165,11 @@ class AnalysisService:
     async def _aggregate(self, session: AsyncSession, metric: str, period, regions, industries, group: str, hour: int | None) -> dict[str, Decimal]:
         table = "fact_daily_energy" if metric == "energy" else "fact_load_15m"
         filters = ["stat_date BETWEEN :start_date AND :end_date"]
-        params: dict[str, Any] = {"start_date": period.start, "end_date": period.end}
+        params: dict[str, Any] = {
+            "start_date": period.start,
+            "end_date": period.end,
+            "period_days": (period.end - period.start).days + 1,
+        }
         if regions:
             filters.append("region_code = ANY(:regions)")
             params["regions"] = regions
@@ -175,13 +183,17 @@ class AnalysisService:
             params["hour"] = hour
         if metric == "load":
             result = await session.execute(text(f"""
-                SELECT code, MAX(value) AS value
+                SELECT code, SUM(daily_value) / :period_days AS value
                 FROM (
-                    SELECT {group} AS code, stat_date, time_point, SUM(value) AS value
-                    FROM power_analysis.{table}
-                    WHERE {' AND '.join(filters)}
-                    GROUP BY {group}, stat_date, time_point
-                ) grouped
+                    SELECT code, stat_date, MAX(value) AS daily_value
+                    FROM (
+                        SELECT {group} AS code, stat_date, time_point, SUM(value) AS value
+                        FROM power_analysis.{table}
+                        WHERE {' AND '.join(filters)}
+                        GROUP BY {group}, stat_date, time_point
+                    ) grouped_by_point
+                    GROUP BY code, stat_date
+                ) grouped_by_day
                 GROUP BY code
             """), params)
         else:
@@ -228,9 +240,9 @@ class AnalysisService:
         total_compare = sum(compare.values(), Decimal(0))
         previous_current = sum(previous.values(), Decimal(0))
         previous_base = sum(previous_compare.values(), Decimal(0))
-        # 行业和地区拆解必须复用同一组总体分母。默认全社会的总体由4个产业节点构成，
-        # 行业行仍展示11个大类，避免把父级产业和行业大类事实同时累加。
-        if industry_code is None and dimension in {"sector", "region"}:
+        # 地区拆解使用四个产业节点作为总体口径，避免父级和明细事实重复累计。
+        # 行业拆解的总体必须由11个行业分项直接合计，保证分项贡献可完整加总到总体增速。
+        if industry_code is None and dimension == "region":
             total_industries = ["IND_003", "IND_004", "IND_005", "IND_006"]
             total_group = "industry_code"
             total_values = []

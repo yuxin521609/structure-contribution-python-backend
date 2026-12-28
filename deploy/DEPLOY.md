@@ -25,7 +25,7 @@
 7. 把 `nginx-structure-contribution.conf` 的 location 合并到现有 HTTPS server 块，执行 `nginx -t && systemctl reload nginx`。
 8. 检查 `GET https://内网地址/api/structure/health` 和 `GET https://内网地址/api/structure/health/ready`；后者会实际执行数据库连通性检查。
 
-首次安装使用 `install.sql`。后续结构变更按 `007_integrity_upgrade.sql` 这样的顺序脚本执行，并在变更前备份数据库。正式事实数据通过前端导入或受控 API 导入，不直接写事实表。
+首次安装使用 `install.sql`。后续结构变更按 `007_integrity_upgrade.sql`、`008_industry_display_names.sql` 这样的顺序脚本执行，并在变更前备份数据库。正式事实数据通过前端导入或受控 API 导入，不直接写事实表。
 
 建议在结构变更和批量导入前保留备份：
 

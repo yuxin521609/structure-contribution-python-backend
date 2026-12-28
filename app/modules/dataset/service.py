@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import io
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -36,7 +37,11 @@ METRIC_ALIASES = {
 
 
 def _label_key(value: Any) -> str:
-    return "".join(str(value or "").strip().lower().split()).replace("／", "/").replace(">", "/")
+    normalized = "".join(str(value or "").strip().lower().split())
+    normalized = re.sub(r"^(?:十一|十二|一|二|三|四|五|六|七|八|九|十)[、.．]", "", normalized)
+    normalized = re.sub(r"^b[、.．]", "", normalized)
+    normalized = normalized.replace("城乡居民生活用电合计", "城乡居民生活用电")
+    return normalized.replace("／", "/").replace(">", "/")
 
 
 def _dictionary_path(code: str, rows_by_code: dict[str, dict[str, Any]], name_key: str, parent_key: str) -> str:
