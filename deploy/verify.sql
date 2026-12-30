@@ -6,6 +6,7 @@ UNION ALL SELECT 'dim_region', count(*) FROM dim_region
 UNION ALL SELECT 'dim_industry', count(*) FROM dim_industry
 UNION ALL SELECT 'fact_daily_energy', count(*) FROM fact_daily_energy
 UNION ALL SELECT 'fact_load_15m', count(*) FROM fact_load_15m
+UNION ALL SELECT 'fact_monthly_load', count(*) FROM fact_monthly_load
 UNION ALL SELECT 'import_batch', count(*) FROM import_batch;
 
 SELECT industry_code, parent_code

@@ -14,13 +14,15 @@ logger = logging.getLogger(__name__)
 
 
 @router.post("/import")
-async def import_data(file: UploadFile = File(...), operator_id: str | None = Query(None), x_import_key: str | None = Header(None, alias="X-Import-Key"), session: AsyncSession = Depends(get_db)):  # noqa: B008
+async def import_data(file: UploadFile = File(...), operator_id: str | None = Query(None, max_length=128), x_import_key: str | None = Header(None, alias="X-Import-Key"), session: AsyncSession = Depends(get_db)):  # noqa: B008
     if settings.app_env == "production" and (
         not settings.import_api_key
         or not x_import_key
         or not compare_digest(x_import_key, settings.import_api_key)
     ):
         raise HTTPException(status_code=401, detail="导入接口需要有效的内网密钥")
+    if len(file.filename) > 255:
+        raise HTTPException(status_code=400, detail="filename cannot exceed 255 characters")
     if not file.filename:
         raise HTTPException(status_code=400, detail="缺少文件名")
     content = await file.read(settings.max_import_bytes + 1)
@@ -39,7 +41,13 @@ async def import_data(file: UploadFile = File(...), operator_id: str | None = Qu
 
 
 @router.get("/batches")
-async def list_batches(limit: int = Query(20, ge=1, le=100), session: AsyncSession = Depends(get_db)):  # noqa: B008
+async def list_batches(limit: int = Query(20, ge=1, le=100), x_import_key: str | None = Header(None, alias="X-Import-Key"), session: AsyncSession = Depends(get_db)):  # noqa: B008
+    if settings.app_env == "production" and (
+        not settings.import_api_key
+        or not x_import_key
+        or not compare_digest(x_import_key, settings.import_api_key)
+    ):
+        raise HTTPException(status_code=401, detail="有效的内网导入密钥是必需的")
     from sqlalchemy import text
 
     result = await session.execute(text("""

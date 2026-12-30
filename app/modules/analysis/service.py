@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -11,11 +11,49 @@ def _rate(change: Decimal, base: Decimal) -> Decimal | None:
     return None if base == 0 else change / base * 100
 
 
+DISPLAY_SCALE = {
+    "energy": Decimal(100000000),
+    "load": Decimal(10),
+}
+
+
+def _display_value(value: Decimal, metric: str) -> Decimal:
+    scale = DISPLAY_SCALE[metric]
+    return (value / scale).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _display_rate(current: Decimal, base: Decimal, metric: str) -> Decimal | None:
+    current_display = _display_value(current, metric)
+    base_display = _display_value(base, metric)
+    return None if base_display == 0 else (current_display - base_display) / base_display * 100
+
+
+def _display_change_rate(change: Decimal, base: Decimal, metric: str) -> Decimal | None:
+    change_display = _display_value(change, metric)
+    base_display = _display_value(base, metric)
+    return None if base_display == 0 else change_display / base_display * 100
+
+
 class AnalysisService:
     async def _available_fact_codes(self, session: AsyncSession, metric: str, periods: PeriodSet, codes: list[str], column: str) -> list[str]:
         if not codes:
             return []
         table = "fact_daily_energy" if metric == "energy" else "fact_load_15m"
+        monthly_table = "fact_monthly_load"
+        if metric == "load" and periods.granularity in {"month", "quarter", "year"}:
+            result = await session.execute(text(f"""
+                SELECT DISTINCT {column}
+                FROM power_analysis.{monthly_table}
+                WHERE {column} = ANY(:codes)
+                  AND stat_month BETWEEN :start_date AND :end_date
+            """), {
+                "codes": codes,
+                "start_date": min(periods.current.start, periods.compare.start, periods.previous.start, periods.previous_compare.start),
+                "end_date": max(periods.current.end, periods.compare.end, periods.previous.end, periods.previous_compare.end),
+            })
+            monthly_codes = list(result.scalars())
+        else:
+            monthly_codes = []
         result = await session.execute(text(f"""
             SELECT DISTINCT {column}
             FROM power_analysis.{table}
@@ -26,7 +64,7 @@ class AnalysisService:
             "start_date": min(periods.current.start, periods.compare.start, periods.previous.start, periods.previous_compare.start),
             "end_date": max(periods.current.end, periods.compare.end, periods.previous.end, periods.previous_compare.end),
         })
-        return list(result.scalars())
+        return list(dict.fromkeys([*result.scalars(), *monthly_codes]))
 
     async def _scope(self, session: AsyncSession, table: str, code: str | None, column: str) -> list[str] | None:
         if not code:
@@ -105,9 +143,10 @@ class AnalysisService:
         # Cross定位按已经确定的展示节点过滤，避免父级和子级事实同时进入同一张表。
         industry_filter_codes = industries
         table = "fact_daily_energy" if metric == "energy" else "fact_load_15m"
-        aggregate = "SUM(value)" if metric == "energy" else "MAX(value)"
-        current_params: dict[str, Any] = {"start_date": periods.current.start, "end_date": periods.current.end, "period_days": (periods.current.end - periods.current.start).days + 1, "regions": region_filter_codes, "industries": industry_filter_codes}
-        compare_params: dict[str, Any] = {"start_date": periods.compare.start, "end_date": periods.compare.end, "period_days": (periods.compare.end - periods.compare.start).days + 1, "regions": region_filter_codes, "industries": industry_filter_codes}
+        aggregate = "SUM(value)"
+        point_count = 4 if periods.hour is not None else 96
+        current_params: dict[str, Any] = {"start_date": periods.current.start, "end_date": periods.current.end, "period_days": (periods.current.end - periods.current.start).days + 1, "point_count": point_count, "regions": region_filter_codes, "industries": industry_filter_codes}
+        compare_params: dict[str, Any] = {"start_date": periods.compare.start, "end_date": periods.compare.end, "period_days": (periods.compare.end - periods.compare.start).days + 1, "point_count": point_count, "regions": region_filter_codes, "industries": industry_filter_codes}
         group_sql = "f.industry_code" if group_expr == "industry_code" else "di.major_code"
         cross_filters = ["f.stat_date BETWEEN :start_date AND :end_date", "f.region_code = ANY(:regions)", "f.industry_code = ANY(:industries)"]
         if metric == "load" and periods.hour is not None:
@@ -117,21 +156,13 @@ class AnalysisService:
         base_where = " AND ".join(cross_filters)
         if metric == "load":
             sql = f"""
-                SELECT region_code, industry_code, SUM(daily_value) / :period_days AS value
-                FROM (
-                    SELECT region_code, industry_code, stat_date, MAX(value) AS daily_value
-                    FROM (
-                        SELECT {region_group_expr} AS region_code, {group_sql} AS industry_code,
-                               f.stat_date, f.time_point, SUM(f.value) AS value
-                        FROM power_analysis.{table} f
-                        JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code
-                        JOIN power_analysis.dim_region dr ON dr.region_code=f.region_code
-                        WHERE {base_where}
-                        GROUP BY {region_group_expr}, {group_sql}, f.stat_date, f.time_point
-                    ) grouped_by_point
-                    GROUP BY region_code, industry_code, stat_date
-                ) grouped_by_day
-                GROUP BY region_code, industry_code
+                SELECT {region_group_expr} AS region_code, {group_sql} AS industry_code,
+                       SUM(f.value) / :point_count / :period_days AS value
+                FROM power_analysis.{table} f
+                JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code
+                JOIN power_analysis.dim_region dr ON dr.region_code=f.region_code
+                WHERE {base_where}
+                GROUP BY {region_group_expr}, {group_sql}
             """
         else:
             sql = f"SELECT {region_group_expr} AS region_code, {group_sql} AS industry_code, {aggregate.replace('value', 'f.value')} AS value FROM power_analysis.{table} f JOIN power_analysis.dim_industry di ON di.industry_code=f.industry_code JOIN power_analysis.dim_region dr ON dr.region_code=f.region_code WHERE {base_where} GROUP BY {region_group_expr}, {group_sql}"
@@ -139,6 +170,19 @@ class AnalysisService:
         compare_result = await session.execute(text(sql), compare_params)
         current = {(row["region_code"], row["industry_code"]): row["value"] or Decimal(0) for row in current_result.mappings().all()}
         compare = {(row["region_code"], row["industry_code"]): row["value"] or Decimal(0) for row in compare_result.mappings().all()}
+        if metric == "load" and periods.granularity in {"month", "quarter", "year"}:
+            monthly_sql = f"""
+                SELECT region_code, industry_code, {"SUM(value)" if periods.granularity == "month" else "MAX(value)"} AS value
+                FROM power_analysis.fact_monthly_load
+                WHERE stat_month BETWEEN :start_date AND :end_date
+                  AND region_code = ANY(:regions)
+                  AND industry_code = ANY(:industries)
+                GROUP BY region_code, industry_code
+            """
+            monthly_current = await session.execute(text(monthly_sql), current_params)
+            monthly_compare = await session.execute(text(monthly_sql), compare_params)
+            current.update({(row["region_code"], row["industry_code"]): row["value"] or Decimal(0) for row in monthly_current.mappings().all()})
+            compare.update({(row["region_code"], row["industry_code"]): row["value"] or Decimal(0) for row in monthly_compare.mappings().all()})
         total_compare = sum(compare.values(), Decimal(0))
         denominator = total_compare
         region_totals = {code: sum((current.get((code, ind), Decimal(0)) - compare.get((code, ind), Decimal(0)) for ind in industries), Decimal(0)) for code in regions}
@@ -152,10 +196,10 @@ class AnalysisService:
             industry_labels = await session.execute(text("SELECT industry_code AS code, industry_name AS name FROM power_analysis.dim_industry WHERE industry_code = ANY(:codes)"), {"codes": top_industries or [""]})
         region_names = {row["code"]: row["name"] for row in region_labels.mappings().all()}
         industry_names = {row["code"]: row["name"] for row in industry_labels.mappings().all()}
-        columns = [{"code": code, "name": industry_names.get(code, code), "value": float(industry_totals[code] / denominator * 100) if denominator else 0.0} for code in top_industries]
+        columns = [{"code": code, "name": industry_names.get(code, code), "value": float(_display_change_rate(industry_totals[code], denominator, metric) or 0)} for code in top_industries]
         rows = []
         for region in top_regions:
-            cells = [{"code": code, "name": industry_names.get(code, code), "value": float((current.get((region, code), Decimal(0)) - compare.get((region, code), Decimal(0))) / denominator * 100) if denominator else 0.0} for code in top_industries]
+            cells = [{"code": code, "name": industry_names.get(code, code), "value": float(_display_change_rate(current.get((region, code), Decimal(0)) - compare.get((region, code), Decimal(0)), denominator, metric) or 0)} for code in top_industries]
             rows.append({"code": region, "name": region_names.get(region, region), "cells": cells})
         notices = [] if rows else ["当前筛选条件没有交叉定位数据"]
         if not denominator:
@@ -165,10 +209,12 @@ class AnalysisService:
     async def _aggregate(self, session: AsyncSession, metric: str, period, regions, industries, group: str, hour: int | None) -> dict[str, Decimal]:
         table = "fact_daily_energy" if metric == "energy" else "fact_load_15m"
         filters = ["stat_date BETWEEN :start_date AND :end_date"]
+        point_count = 4 if hour is not None else 96
         params: dict[str, Any] = {
             "start_date": period.start,
             "end_date": period.end,
             "period_days": (period.end - period.start).days + 1,
+            "point_count": point_count,
         }
         if regions:
             filters.append("region_code = ANY(:regions)")
@@ -183,22 +229,34 @@ class AnalysisService:
             params["hour"] = hour
         if metric == "load":
             result = await session.execute(text(f"""
-                SELECT code, SUM(daily_value) / :period_days AS value
-                FROM (
-                    SELECT code, stat_date, MAX(value) AS daily_value
-                    FROM (
-                        SELECT {group} AS code, stat_date, time_point, SUM(value) AS value
-                        FROM power_analysis.{table}
-                        WHERE {' AND '.join(filters)}
-                        GROUP BY {group}, stat_date, time_point
-                    ) grouped_by_point
-                    GROUP BY code, stat_date
-                ) grouped_by_day
+                SELECT {group} AS code, SUM(value) / :point_count / :period_days AS value
+                FROM power_analysis.{table}
+                WHERE {' AND '.join(filters)}
                 GROUP BY code
             """), params)
         else:
             result = await session.execute(text(f"SELECT {group} AS code, SUM(value) AS value FROM power_analysis.{table} WHERE {' AND '.join(filters)} GROUP BY {group}"), params)
-        return {row["code"]: row["value"] or Decimal(0) for row in result.mappings().all()}
+        values = {row["code"]: row["value"] or Decimal(0) for row in result.mappings().all()}
+        if metric == "load" and getattr(period, "granularity", None) in {"month", "quarter", "year"}:
+            monthly_filters = ["stat_month BETWEEN :start_date AND :end_date"]
+            monthly_params: dict[str, Any] = {"start_date": period.start, "end_date": period.end}
+            if regions:
+                monthly_filters.append("region_code = ANY(:regions)")
+                monthly_params["regions"] = regions
+            else:
+                monthly_filters.append("region_code IN (SELECT region_code FROM power_analysis.dim_region WHERE active AND hierarchy_level = 1)")
+            if industries:
+                monthly_filters.append("industry_code = ANY(:industries)")
+                monthly_params["industries"] = industries
+            monthly_aggregate = "SUM(value)" if period.granularity == "month" else "MAX(value)"
+            monthly_result = await session.execute(text(f"""
+                SELECT {group} AS code, {monthly_aggregate} AS value
+                FROM power_analysis.fact_monthly_load
+                WHERE {' AND '.join(monthly_filters)}
+                GROUP BY {group}
+            """), monthly_params)
+            values.update({row["code"]: row["value"] or Decimal(0) for row in monthly_result.mappings().all()})
+        return values
 
     async def analyze(self, session: AsyncSession, metric: str, dimension: str, periods: PeriodSet, region_code: str | None, industry_code: str | None) -> dict[str, Any]:
         regions = await self._scope(session, "dim_region", region_code, "region_code")
@@ -258,20 +316,21 @@ class AnalysisService:
         else:
             labels = await session.execute(text("SELECT region_code AS code, region_name AS name FROM power_analysis.dim_region WHERE region_code = ANY(:codes)"), {"codes": codes or [""]})
         names = {row["code"]: row["name"] for row in labels.mappings().all()}
-        growth, previous_growth = _rate(total_current - total_compare, total_compare), _rate(previous_current - previous_base, previous_base)
+        growth = _display_rate(total_current, total_compare, metric)
+        previous_growth = _rate(previous_current - previous_base, previous_base)
         rows = []
         for code in codes:
             value, base = current.get(code, Decimal(0)), compare.get(code, Decimal(0))
             change = value - base
-            contribution = _rate(change, total_compare)
-            previous_contribution = _rate(previous.get(code, Decimal(0)) - previous_compare.get(code, Decimal(0)), previous_base)
-            rows.append({"code": code, "name": names.get(code, code), "current_value": value, "compare_value": base, "change_value": change, "contribution_pp": contribution, "contribution_rate": _rate(change, total_current - total_compare), "own_growth_rate": _rate(change, base), "contribution_change_pp": None if contribution is None or previous_contribution is None else contribution - previous_contribution})
+            contribution = _display_change_rate(change, total_compare, metric)
+            previous_contribution = _display_change_rate(previous.get(code, Decimal(0)) - previous_compare.get(code, Decimal(0)), previous_base, metric)
+            rows.append({"code": code, "name": names.get(code, code), "current_value": value, "compare_value": base, "change_value": change, "contribution_pp": contribution, "contribution_rate": _display_change_rate(change, total_current - total_compare, metric), "own_growth_rate": _display_rate(value, base, metric), "contribution_change_pp": None if contribution is None or previous_contribution is None else contribution - previous_contribution})
         rows.sort(key=lambda item: item["contribution_pp"] if item["contribution_pp"] is not None else Decimal(0), reverse=True)
         notices = []
         if total_compare == 0:
             notices.append("对比期总量为 0，增速和拉动百分点无法计算")
         if metric == "load":
-            notices.append("负荷各地区、行业分别取统计周期内最大值")
+            notices.append("负荷按统计周期内逐日负荷日均值计算")
         return {"metric_type": metric, "dimension": dimension, "period": {"granularity": periods.granularity, "hour": periods.hour, "current_start": periods.current.start, "current_end": periods.current.end, "compare_start": periods.compare.start, "compare_end": periods.compare.end, "previous_start": periods.previous.start, "previous_end": periods.previous.end, "previous_compare_start": periods.previous_compare.start, "previous_compare_end": periods.previous_compare.end}, "total_current": total_current, "total_compare": total_compare, "total_change": total_current - total_compare, "growth_rate": growth, "previous_growth_rate": previous_growth, "growth_difference_pp": None if growth is None or previous_growth is None else growth - previous_growth, "rows": rows, "notices": notices}
 
     async def trend(

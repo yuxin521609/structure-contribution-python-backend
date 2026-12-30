@@ -10,7 +10,7 @@ SET search_path TO power_analysis, public;
 CREATE TABLE IF NOT EXISTS dim_metric (
     metric_type       VARCHAR(16) PRIMARY KEY,
     metric_name       VARCHAR(64) NOT NULL,
-    aggregation_type  VARCHAR(8) NOT NULL CHECK (aggregation_type IN ('SUM', 'MAX')),
+    aggregation_type  VARCHAR(8) NOT NULL CHECK (aggregation_type IN ('SUM', 'MAX', 'AVG')),
     default_unit      VARCHAR(32) NOT NULL,
     requires_time_point BOOLEAN NOT NULL DEFAULT FALSE,
     active            BOOLEAN NOT NULL DEFAULT TRUE,
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS dim_metric (
 INSERT INTO dim_metric (metric_type, metric_name, aggregation_type, default_unit, requires_time_point)
 VALUES
     ('energy', '用电量', 'SUM', 'kWh', FALSE),
-    ('load', '用电负荷', 'MAX', 'MW', TRUE)
+    ('load', '用电负荷', 'AVG', 'MW', TRUE)
 ON CONFLICT (metric_type) DO UPDATE SET
     metric_name = EXCLUDED.metric_name,
     aggregation_type = EXCLUDED.aggregation_type,
@@ -170,6 +170,27 @@ CREATE TABLE IF NOT EXISTS fact_load_15m (
 CREATE INDEX IF NOT EXISTS ix_load_date_region ON fact_load_15m (stat_date, region_code);
 CREATE INDEX IF NOT EXISTS ix_load_date_industry ON fact_load_15m (stat_date, industry_code);
 
+
+
+CREATE TABLE IF NOT EXISTS fact_monthly_load (
+    record_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    stat_month      DATE NOT NULL CHECK (stat_month = date_trunc('month', stat_month)::date),
+    region_code     VARCHAR(32) NOT NULL,
+    industry_code   VARCHAR(32) NOT NULL,
+    value           NUMERIC(24, 6) NOT NULL CHECK (value >= 0),
+    unit            VARCHAR(32) NOT NULL CHECK (unit = 'MW'),
+    batch_id        BIGINT NOT NULL,
+    source_row_no   INTEGER,
+    imported_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT fk_monthly_load_region FOREIGN KEY (region_code) REFERENCES dim_region (region_code),
+    CONSTRAINT fk_monthly_load_industry FOREIGN KEY (industry_code) REFERENCES dim_industry (industry_code),
+    CONSTRAINT fk_monthly_load_batch FOREIGN KEY (batch_id) REFERENCES import_batch (batch_id),
+    CONSTRAINT uq_monthly_load_business_key UNIQUE (stat_month, region_code, industry_code)
+);
+
+CREATE INDEX IF NOT EXISTS ix_monthly_load_month_region ON fact_monthly_load (stat_month, region_code);
+CREATE INDEX IF NOT EXISTS ix_monthly_load_month_industry ON fact_monthly_load (stat_month, industry_code);
+
 CREATE TABLE IF NOT EXISTS data_quality_event (
     event_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     batch_id       BIGINT,
@@ -239,7 +260,7 @@ FOR EACH ROW EXECUTE FUNCTION prevent_industry_hierarchy_cycle();
 COMMENT ON TABLE dim_region IS '国家行政区划和自定义经营区域字典；行政编码以字符串保存，避免前导零丢失';
 COMMENT ON TABLE dim_industry IS '139行业产业表的层级字典；其中项不得参与父项汇总';
 COMMENT ON TABLE fact_daily_energy IS '日用电量事实表，周期用电量使用SUM聚合';
-COMMENT ON TABLE fact_load_15m IS '15分钟负荷事实表，每日每个对象应有96个点，周期负荷使用MAX聚合';
+COMMENT ON TABLE fact_load_15m IS '15分钟负荷事实表，每日每个对象应有96个点，周期负荷按逐日范围负荷的日均值聚合';
 COMMENT ON TABLE import_batch IS '导入批次；校验失败的批次不允许写入事实表';
 COMMENT ON TABLE import_batch_error IS '导入校验错误明细；记录到行和字段级别，但不写入事实表';
 

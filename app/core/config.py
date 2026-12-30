@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     log_level: str = "info"
     business_timezone: str = "Asia/Shanghai"
     max_import_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
+    max_import_rows: int = Field(default=100_000, ge=1, le=1_000_000)
+    max_import_expanded_rows: int = Field(default=500_000, ge=1, le=2_000_000)
+    db_command_timeout: int = Field(default=30, ge=5, le=300)
     import_api_key: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

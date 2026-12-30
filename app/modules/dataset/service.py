@@ -5,17 +5,21 @@ import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zipfile import BadZipFile
 
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.time import business_today
 
-HEADERS = ["metric_type", "stat_date", "region_code", "industry_code", "time_point", "value", "unit", "remark"]
+HEADERS = ["metric_type", "stat_date", "frequency", "region_code", "industry_code", "time_point", "value", "unit", "remark"]
+LEGACY_HEADERS = ["metric_type", "stat_date", "region_code", "industry_code", "time_point", "value", "unit", "remark"]
 HEADER_ALIASES = {
     "指标类型": "metric_type", "指标": "metric_type", "metric_type": "metric_type",
-    "统计日期": "stat_date", "stat_date": "stat_date",
+    "统计日期": "stat_date", "stat_date": "stat_date", "\u6570\u636e\u9891\u7387": "frequency", "\u9891\u7387": "frequency", "frequency": "frequency", "data_frequency": "frequency",
     "地区": "region_code", "地区名称": "region_code", "地区路径": "region_code",
     "地区编码": "region_code", "region_code": "region_code",
     "行业": "industry_code", "行业或产业": "industry_code", "行业名称": "industry_code", "行业路径": "industry_code",
@@ -33,6 +37,11 @@ UNIT_ALIASES = {
 METRIC_ALIASES = {
     "energy": "energy", "用电量": "energy", "电量": "energy",
     "load": "load", "用电负荷": "load", "负荷": "load",
+}
+FREQUENCY_ALIASES = {
+    "": "daily", "daily": "daily", "day": "daily", "\u65e5": "daily", "\u65e5\u6570\u636e": "daily",
+    "monthly": "monthly", "month": "monthly", "\u6708": "monthly", "\u6708\u6570\u636e": "monthly",
+    "15m": "15m", "15min": "15m", "\u0031\u0035\u5206\u949f": "15m", "quarter_hour": "15m",
 }
 
 
@@ -127,30 +136,48 @@ def _value(raw: Any) -> Decimal:
         raise ValueError("数值必须是有限数字")
     if value < 0:
         raise ValueError("数值不能为负")
+    if value > Decimal("999999999999999999.999999"):
+        raise ValueError("\u6570\u503c\u8d85\u8fc7\u6570\u636e\u5e93\u5141\u8bb8\u8303\u56f4")
     return value
 
 
-def read_rows(filename: str, content: bytes) -> list[dict[str, Any]]:
+def read_rows(filename: str, content: bytes, max_rows: int = 100_000) -> list[dict[str, Any]]:
     def normalize(fieldnames: list[Any] | None) -> list[str]:
         names = [str(value or "").strip().lstrip("\ufeff") for value in (fieldnames or [])]
         mapped = [HEADER_ALIASES.get(name) for name in names]
-        if mapped != HEADERS:
-            raise ValueError("模板字段不完整或顺序错误，请使用页面下载的中文模板")
+        if mapped not in (HEADERS, LEGACY_HEADERS):
+            raise ValueError("template headers are invalid, please use the downloaded template")
         return mapped
 
     if filename.lower().endswith(".csv"):
         reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
         mapped = normalize(reader.fieldnames)
-        return [{canonical: row.get(source) for canonical, source in zip(mapped, reader.fieldnames or [])} for row in reader]
-    if filename.lower().endswith(".xlsx"):
+        rows = []
+        for row in reader:
+            if len(rows) >= max_rows:
+                raise ValueError(f"导入行数不能超过 {max_rows}")
+            rows.append({canonical: row.get(source) for canonical, source in zip(mapped, reader.fieldnames or [])})
+    elif filename.lower().endswith(".xlsx"):
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        sheet = workbook["导入数据"] if "导入数据" in workbook.sheetnames else workbook.active
+        sheet = workbook["\u5bfc\u5165\u6570\u636e"] if "\u5bfc\u5165\u6570\u636e" in workbook.sheetnames else (workbook.worksheets[1] if len(workbook.worksheets) > 1 else workbook.active)
         rows = list(sheet.values)
         if not rows:
-            raise ValueError("模板没有表头")
+            raise ValueError("template has no header")
         mapped = normalize(list(rows[0]))
-        return [dict(zip(mapped, row)) for row in rows[1:] if any(v not in (None, "") for v in row)]
-    raise ValueError("只支持 .csv 或 .xlsx 文件")
+        normalized_rows = []
+        for row in rows[1:]:
+            if not any(v not in (None, "") for v in row):
+                continue
+            if len(normalized_rows) >= max_rows:
+                raise ValueError(f"导入行数不能超过 {max_rows}")
+            normalized_rows.append(dict(zip(mapped, row)))
+        rows = normalized_rows
+    else:
+        raise ValueError("only .csv and .xlsx files are supported")
+    if mapped == LEGACY_HEADERS:
+        for row in rows:
+            row["frequency"] = "daily"
+    return rows
 
 
 class DatasetService:
@@ -158,8 +185,8 @@ class DatasetService:
         digest = hashlib.sha256(content).hexdigest()
         errors: list[dict[str, Any]] = []
         try:
-            rows = read_rows(filename, content)
-        except ValueError as exc:
+            rows = read_rows(filename, content, settings.max_import_rows)
+        except (ValueError, BadZipFile, InvalidFileException, OSError, UnicodeDecodeError, csv.Error) as exc:
             rows, errors = [], [{"row_no": 1, "field_name": "header", "error_code": "INVALID_FILE", "message": str(exc)}]
         if not rows and not errors:
             errors.append({"row_no": 2, "field_name": "row", "error_code": "EMPTY_FILE", "message": "文件没有可导入的数据行"})
@@ -203,39 +230,59 @@ class DatasetService:
                     str(row.get(key) or "").strip()
                     for key in ("metric_type", "region_code", "industry_code", "unit")
                 )
+                frequency = FREQUENCY_ALIASES.get(str(row.get("frequency") or "").strip().lower(), "")
+                if not frequency:
+                    raise ValueError("frequency must be daily, monthly, or 15m")
                 metric = METRIC_ALIASES.get(_label_key(metric), "")
                 region = _resolve_dictionary_value(
-                    region_input, regions, "region_code", "region_name", "parent_region_code", "地区"
+                    region_input, regions, "region_code", "region_name", "parent_region_code", "\u5730\u533a"
                 )
                 industry = _resolve_dictionary_value(
-                    industry_input,
-                    industries,
-                    "industry_code",
-                    "industry_name",
-                    "parent_code",
-                    "行业",
-                    selectable_only=True,
+                    industry_input, industries, "industry_code", "industry_name", "parent_code", "\u884c\u4e1a", selectable_only=True
                 )
                 unit = UNIT_ALIASES.get(unit, unit)
                 stat_date, point = _date(row.get("stat_date")), _time(row.get("time_point"))
                 if metric not in {"energy", "load"} or not region or not industry or not unit:
-                    raise ValueError("指标、地区、行业和单位均为必填")
+                    raise ValueError("\u6307\u6807\u3001\u5730\u533a\u3001\u884c\u4e1a\u548c\u5355\u4f4d\u5747\u4e3a\u5fc5\u586b")
                 expected_unit = "kWh" if metric == "energy" else "MW"
                 if unit != expected_unit:
-                    raise ValueError(f"{metric} 指标单位必须为 {expected_unit}")
-                if stat_date > as_of:
-                    raise ValueError("日期不得晚于当前日期前一天")
-                if metric == "load" and point is None:
-                    raise ValueError("负荷必须填写时间点")
+                    raise ValueError(f"{metric} \u6307\u6807\u5355\u4f4d\u5fc5\u987b\u4e3a {expected_unit}")
+                if metric == "energy" and frequency == "15m":
+                    raise ValueError("\u7528\u7535\u91cf\u53ea\u652f\u6301\u65e5\u6216\u6708\u9891\u7387")
+                if metric == "load" and frequency == "daily":
+                    raise ValueError("\u8d1f\u8377\u53ea\u652f\u6301 15 \u5206\u949f\u6216\u6708\u9891\u7387")
+                if metric == "load" and frequency == "15m" and point is None:
+                    raise ValueError("\u8d1f\u8377\u5fc5\u987b\u586b\u5199\u65f6\u95f4\u70b9")
+                if metric == "load" and frequency == "monthly" and point is not None:
+                    raise ValueError("\u6708\u5ea6\u8d1f\u8377\u4e0d\u80fd\u586b\u5199\u65f6\u95f4\u70b9")
                 if metric == "energy" and point is not None:
-                    raise ValueError("用电量不能填写时间点")
-                key = (metric, stat_date, region, industry, point, unit)
-                if key in seen:
-                    raise ValueError("文件内业务键重复")
-                seen.add(key)
-                if metric == "load":
-                    points.setdefault((stat_date, region, industry, unit), set()).add(point)
-                normalized.append({"metric": metric, "date": stat_date, "point": point, "region": region, "industry": industry, "unit": unit, "value": _value(row.get("value")), "row_no": row_no})
+                    raise ValueError("\u7528\u7535\u91cf\u4e0d\u80fd\u586b\u5199\u65f6\u95f4\u70b9")
+                value = _value(row.get("value"))
+                if frequency == "monthly":
+                    if stat_date.day != 1:
+                        raise ValueError("\u6708\u5ea6\u6570\u636e\u7684\u7edf\u8ba1\u65e5\u671f\u5fc5\u987b\u586b\u5199\u5f53\u67081\u65e5")
+                    next_month = date(stat_date.year + (1 if stat_date.month == 12 else 0), 1 if stat_date.month == 12 else stat_date.month + 1, 1)
+                    month_end = next_month - timedelta(days=1)
+                    if month_end > as_of:
+                        raise ValueError("\u6708\u5ea6\u6570\u636e\u5b8c\u6574\u6708\u4efd\u4e0d\u5f97\u665a\u4e8e\u5f53\u524d\u65e5\u671f\u524d\u4e00\u5929")
+                    expanded = [(stat_date, value)] if metric == "load" else [(stat_date + timedelta(days=index), value / month_end.day) for index in range(month_end.day)]
+                else:
+                    if stat_date > as_of:
+                        raise ValueError("\u65e5\u671f\u4e0d\u5f97\u665a\u4e8e\u5f53\u524d\u65e5\u671f\u524d\u4e00\u5929")
+                    expanded = [(stat_date, value)]
+                for expanded_date, expanded_value in expanded:
+                    if len(normalized) >= settings.max_import_expanded_rows:
+                        errors.append({"row_no": row_no, "field_name": "frequency", "error_code": "IMPORT_ROWS_EXPANDED", "message": f"展开后的导入行数不能超过 {settings.max_import_expanded_rows}"})
+                        break
+                    key = (metric, expanded_date, region, industry, point, unit)
+                    if key in seen:
+                        raise ValueError("\u6587\u4ef6\u5185\u4e1a\u52a1\u952e\u91cd\u590d")
+                    seen.add(key)
+                    if metric == "load" and frequency == "15m":
+                        points.setdefault((expanded_date, region, industry, unit), set()).add(point)
+                    normalized.append({"metric": metric, "frequency": frequency, "date": expanded_date, "point": point, "region": region, "industry": industry, "unit": unit, "value": expanded_value, "row_no": row_no})
+                if errors and errors[-1].get("error_code") == "IMPORT_ROWS_EXPANDED":
+                    break
             except (ValueError, TypeError) as exc:
                 errors.append({"row_no": row_no, "field_name": "row", "error_code": "INVALID_ROW", "message": str(exc)})
         for key, values in points.items():
@@ -253,6 +300,13 @@ class DatasetService:
                     INSERT INTO power_analysis.fact_daily_energy(stat_date,region_code,industry_code,value,unit,batch_id,source_row_no)
                     VALUES (:date,:region,:industry,:value,:unit,:batch,:row)
                     ON CONFLICT(stat_date,region_code,industry_code) DO UPDATE SET value=EXCLUDED.value,unit=EXCLUDED.unit,batch_id=EXCLUDED.batch_id,source_row_no=EXCLUDED.source_row_no,imported_at=now()
+                    RETURNING (xmax = 0) AS inserted
+                """), item | {"batch": batch})
+            elif item["frequency"] == "monthly":
+                result = await session.execute(text("""
+                    INSERT INTO power_analysis.fact_monthly_load(stat_month,region_code,industry_code,value,unit,batch_id,source_row_no)
+                    VALUES (:date,:region,:industry,:value,:unit,:batch,:row)
+                    ON CONFLICT(stat_month,region_code,industry_code) DO UPDATE SET value=EXCLUDED.value,unit=EXCLUDED.unit,batch_id=EXCLUDED.batch_id,source_row_no=EXCLUDED.source_row_no,imported_at=now()
                     RETURNING (xmax = 0) AS inserted
                 """), item | {"batch": batch})
             else:
